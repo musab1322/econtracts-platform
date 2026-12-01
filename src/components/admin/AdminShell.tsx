@@ -19,6 +19,7 @@ import { getBrowserSupabase } from "@/lib/supabase/client";
 import type { AppSettings } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Toaster } from "./toast";
+import { ConfirmHost } from "./confirm";
 
 interface AdminCtx {
   supabase: SupabaseClient;
@@ -125,9 +126,16 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
         {/* الشريط الجانبي (سطح المكتب) */}
         <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 flex-col bg-brand-900 text-white lg:flex">
           <div className="flex items-center gap-3 border-b border-white/10 px-5 py-5">
-            <div className="flex size-10 items-center justify-center rounded-xl bg-white/10">
-              <FileSignature className="size-5 text-gold-300" />
-            </div>
+            {ctx!.settings.logo_path ? (
+              <div className="flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-1">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={`/api/sign/asset?kind=logo&v=${encodeURIComponent(ctx!.settings.logo_path)}`} alt="الشعار" className="max-h-full max-w-full object-contain" />
+              </div>
+            ) : (
+              <div className="flex size-10 items-center justify-center rounded-xl bg-white/10">
+                <FileSignature className="size-5 text-gold-300" />
+              </div>
+            )}
             <div className="min-w-0">
               <p className="truncate font-bold">{ctx!.settings.org_name}</p>
               <p className="text-xs text-white/60">الموارد البشرية · {ctx!.settings.contract_year}</p>
@@ -168,7 +176,12 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
         {/* الشريط العلوي (الجوال) */}
         <header className="sticky top-0 z-30 flex items-center justify-between bg-brand-900 px-4 py-3 text-white lg:hidden">
           <div className="flex items-center gap-2">
-            <FileSignature className="size-5 text-gold-300" />
+            {ctx!.settings.logo_path ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={`/api/sign/asset?kind=logo&v=${encodeURIComponent(ctx!.settings.logo_path)}`} alt="الشعار" className="size-8 rounded-md bg-white object-contain p-0.5" />
+            ) : (
+              <FileSignature className="size-5 text-gold-300" />
+            )}
             <span className="font-bold">{ctx!.settings.org_name}</span>
           </div>
           <button onClick={logout} className="rounded-lg p-2 text-white/70 hover:bg-white/10" aria-label="تسجيل الخروج">
@@ -178,6 +191,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
 
         <main className="min-w-0 flex-1 px-3 py-4 pb-24 sm:px-6 lg:py-8 lg:pb-8">{children}</main>
         <Toaster />
+        <ConfirmHost />
 
         {/* شريط التنقل السفلي (الجوال) */}
         <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-gray-200 bg-white pb-[env(safe-area-inset-bottom)] lg:hidden">

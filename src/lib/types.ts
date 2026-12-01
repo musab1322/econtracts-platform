@@ -50,6 +50,8 @@ export interface AppSettings {
   whatsapp_text_body_template: string;
   whatsapp_contract_message: string;
   whatsapp_reminder_message: string;
+  logo_path?: string | null;
+  logo_on_contract?: boolean;
 }
 
 export interface EmployeeStatusRow {
@@ -84,6 +86,8 @@ export interface ContractRow {
   full_name: string;
   national_id: string;
   phone: string;
+  email?: string | null;
+  signature_path?: string | null;
   role_name: string;
   folder_name: string;
   file_name: string;
@@ -108,6 +112,8 @@ export interface PublicTemplate {
   background_url: string | null;
   page_urls: string[];
   version: string;
+  /** شعار الجمعية أعلى العقد (لقوالب المحرر بدون كليشة) */
+  logo_url?: string | null;
 }
 
 export interface PublicConfig {
@@ -117,6 +123,7 @@ export interface PublicConfig {
   strict_id_validation: boolean;
   default_country_code: string;
   consent_text: string;
+  logo_url: string | null;
   roles: Array<Pick<JobRole, "id" | "name">>;
 }
 

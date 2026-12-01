@@ -389,7 +389,7 @@ export default function SignFlow() {
   }
 
   return (
-    <Shell orgName={config.org_name} year={config.contract_year} step={step}>
+    <Shell orgName={config.org_name} year={config.contract_year} step={step} logoUrl={config.logo_url}>
       {step === "form" && (
         <section className="card p-5 sm:p-6">
           <h2 className="text-lg font-bold text-gray-900">بيانات الموظف</h2>
@@ -716,8 +716,10 @@ function Shell({
   orgName,
   year,
   step,
+  logoUrl,
 }: {
   children: React.ReactNode;
+  logoUrl?: string | null;
   orgName?: string;
   year?: number;
   step?: Step;
@@ -740,9 +742,16 @@ function Shell({
           }}
         />
         <div className="relative mx-auto flex max-w-2xl items-center gap-3">
-          <div className="flex size-11 items-center justify-center rounded-xl bg-white/10 ring-1 ring-white/20">
-            <FileText className="size-6 text-gold-300" />
-          </div>
+          {logoUrl ? (
+            <div className="flex size-14 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-1 shadow-sm">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={logoUrl} alt="شعار الجهة" className="max-h-full max-w-full object-contain" />
+            </div>
+          ) : (
+            <div className="flex size-11 items-center justify-center rounded-xl bg-white/10 ring-1 ring-white/20">
+              <FileText className="size-6 text-gold-300" />
+            </div>
+          )}
           <div>
             <h1 className="text-lg font-bold leading-tight">{orgName ?? "منصة العقود"}</h1>
             <p className="text-xs text-white/70">

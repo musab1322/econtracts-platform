@@ -1,4 +1,4 @@
-import { errorJson, isUuid } from "@/lib/server-data";
+import { errorJson, isUuid, loadSettings } from "@/lib/server-data";
 import { getServiceSupabase } from "@/lib/supabase/server";
 import { BUCKET_TEMPLATES } from "@/lib/types";
 
@@ -11,6 +11,15 @@ export async function GET(req: Request) {
   const templateId = url.searchParams.get("template");
   const kind = url.searchParams.get("kind");
   const i = Number(url.searchParams.get("i") ?? 0);
+  if (kind === "logo") {
+    const settings = await loadSettings().catch(() => null);
+    if (!settings?.logo_path) return errorJson("غير موجود", 404);
+    const { data, error } = await getServiceSupabase().storage.from(BUCKET_TEMPLATES).download(settings.logo_path);
+    if (error || !data) return errorJson("تعذر تحميل الشعار", 404);
+    return new Response(data, {
+      headers: { "Content-Type": data.type || "image/png", "Cache-Control": "public, max-age=86400, immutable" },
+    });
+  }
   if (!isUuid(templateId) || (kind !== "bg" && kind !== "page")) return errorJson("طلب غير صحيح");
 
   const sb = getServiceSupabase();

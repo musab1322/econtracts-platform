@@ -4,6 +4,7 @@ import Link from "next/link";
 import { FileText, FolderOpen, Loader2, Pencil, Plus, Trash2, FileType2 } from "lucide-react";
 import { PageHeader, useAdmin } from "@/components/admin/AdminShell";
 import Modal from "@/components/admin/Modal";
+import { confirmDialog } from "@/components/admin/confirm";
 import { toast } from "@/components/admin/toast";
 import { fetchAll } from "@/lib/admin-actions";
 import type { JobRole } from "@/lib/types";
@@ -50,6 +51,11 @@ export default function RolesPage() {
       is_active: editing.is_active ?? true,
     };
     if (editing.id) {
+      const ok = await confirmDialog({
+        title: "تأكيد تعديل الوظيفة",
+        message: <>سيتم حفظ التعديلات على وظيفة <b>{payload.name}</b>.</>,
+      });
+      if (!ok) return;
       const { error } = await supabase.from("job_roles").update(payload).eq("id", editing.id);
       if (error) return toast(error.code === "23505" ? "اسم الوظيفة موجود مسبقاً" : error.message, "error");
     } else {
@@ -67,7 +73,16 @@ export default function RolesPage() {
   };
 
   const remove = async (r: RoleRow) => {
-    if (!confirm(`حذف وظيفة "${r.name}" وقالب عقدها؟ (لن تُحذف العقود الموقعة من الأرشيف)`)) return;
+    const ok = await confirmDialog({
+      title: "تأكيد حذف الوظيفة",
+      message: (
+        <>
+          سيتم حذف وظيفة <b>{r.name}</b> وقالب عقدها. العقود الموقّعة تبقى في الأرشيف.
+        </>
+      ),
+      danger: true,
+    });
+    if (!ok) return;
     const { error } = await supabase.from("job_roles").delete().eq("id", r.id);
     if (error) toast(error.message, "error");
     else {

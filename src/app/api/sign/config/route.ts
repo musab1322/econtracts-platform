@@ -1,4 +1,4 @@
-import { errorJson, json, loadSettings } from "@/lib/server-data";
+import { errorJson, json, loadSettings, logoUrl } from "@/lib/server-data";
 import { getServiceSupabase } from "@/lib/supabase/server";
 import type { PublicConfig } from "@/lib/types";
 
@@ -19,6 +19,7 @@ export async function GET() {
       strict_id_validation: settings.strict_id_validation,
       default_country_code: settings.default_country_code,
       consent_text: settings.consent_text,
+      logo_url: logoUrl(settings),
       roles: roles ?? [],
     };
     return json(cfg);

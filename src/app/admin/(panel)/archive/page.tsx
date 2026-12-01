@@ -10,14 +10,32 @@ import {
   FolderOpen,
   Image as ImageIcon,
   Loader2,
+  Pencil,
   Search,
+  Trash2,
 } from "lucide-react";
 import { PageHeader, useAdmin } from "@/components/admin/AdminShell";
 import { toast } from "@/components/admin/toast";
+import Modal from "@/components/admin/Modal";
+import { confirmDialog } from "@/components/admin/confirm";
 import { downloadSigned, fetchAll, openSigned } from "@/lib/admin-actions";
 import { downloadBlob } from "@/lib/contract-engine";
 import { BUCKET_SIGNED, type ContractRow } from "@/lib/types";
-import { cn, formatDateTime, safeFileName } from "@/lib/utils";
+import {
+  cn,
+  contractFileName,
+  displayPhone,
+  formatDateTime,
+  normalizeEmail,
+  normalizeName,
+  normalizeNationalId,
+  normalizePhone,
+  safeFileName,
+  validateEmail,
+  validateFullName,
+  validateNationalId,
+  validatePhone,
+} from "@/lib/utils";
 
 export default function ArchivePage() {
   const { supabase, settings } = useAdmin();
@@ -28,13 +46,16 @@ export default function ArchivePage() {
   const [q, setQ] = useState("");
   const [withImages, setWithImages] = useState(false);
   const [zipping, setZipping] = useState<{ done: number; total: number } | null>(null);
+  const [editing, setEditing] = useState<ContractRow | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const cc = settings.default_country_code;
 
   const load = useCallback(async () => {
     try {
       const data = await fetchAll<ContractRow>((f, t) =>
         supabase
           .from("contracts")
-          .select("id,employee_id,role_id,contract_year,status,full_name,national_id,phone,role_name,folder_name,file_name,pdf_path,image_path,signed_at,whatsapp_status")
+          .select("id,employee_id,role_id,contract_year,status,full_name,national_id,phone,email,role_name,folder_name,file_name,pdf_path,image_path,signature_path,signed_at,whatsapp_status")
           .eq("status", "signed")
           .order("folder_name")
           .order("file_name")
@@ -104,6 +125,64 @@ export default function ArchivePage() {
     } finally {
       setZipping(null);
     }
+  };
+
+  /** تعديل بيانات سجل العقد (الاسم/الهوية/الجوال/البريد) مع تحديث اسم الملف تلقائياً */
+  const saveEdit = async () => {
+    if (!editing) return;
+    const full_name = normalizeName(editing.full_name);
+    const national_id = normalizeNationalId(editing.national_id);
+    const phone = normalizePhone(editing.phone, cc);
+    const email = normalizeEmail(editing.email ?? "");
+    const err =
+      validateFullName(full_name) ||
+      validateNationalId(national_id, settings.strict_id_validation) ||
+      validatePhone(phone) ||
+      (email ? validateEmail(email) : null);
+    if (err) return toast(err, "error");
+    const file_name = contractFileName(full_name, editing.contract_year);
+    const ok = await confirmDialog({
+      title: "تأكيد تعديل بيانات العقد",
+      message: (
+        <>
+          سيتم تحديث بيانات العقد في الأرشيف، ويصبح اسم الملف: <b>{file_name}.pdf</b>.
+          <br />
+          ملاحظة: ملف PDF الموقّع نفسه لا يتغيّر محتواه.
+        </>
+      ),
+    });
+    if (!ok) return;
+    setSavingEdit(true);
+    const { error } = await supabase
+      .from("contracts")
+      .update({ full_name, national_id, phone, email: email || null, file_name })
+      .eq("id", editing.id);
+    setSavingEdit(false);
+    if (error) return toast(error.message, "error");
+    toast("تم تعديل بيانات العقد");
+    setEditing(null);
+    void load();
+  };
+
+  /** حذف العقد الموقّع وملفاته، ويصبح بإمكان الموظف التوقيع من جديد */
+  const removeContract = async (r: ContractRow) => {
+    const ok = await confirmDialog({
+      title: "تأكيد حذف العقد",
+      message: (
+        <>
+          سيتم حذف عقد <b>{r.file_name}</b> وملفاته نهائياً من الأرشيف، ويعود الموظف إلى قائمة &quot;لم يوقّع&quot; ويمكنه
+          التوقيع من جديد. لا يمكن التراجع عن هذا الإجراء.
+        </>
+      ),
+      danger: true,
+    });
+    if (!ok) return;
+    const { error } = await supabase.from("contracts").delete().eq("id", r.id);
+    if (error) return toast(error.message, "error");
+    const files = [r.pdf_path, r.image_path, r.signature_path].filter(Boolean) as string[];
+    if (files.length) await supabase.storage.from(BUCKET_SIGNED).remove(files);
+    toast("تم حذف العقد");
+    setRows((x) => x.filter((c) => c.id !== r.id));
   };
 
   const zipLabel = year === "all" ? "جميع السنوات" : year;
@@ -222,6 +301,22 @@ export default function ArchivePage() {
                         <ImageIcon className="size-3.5" /> صورة
                       </button>
                     )}
+                    <button
+                      className="btn-ghost p-2"
+                      aria-label="تعديل"
+                      title="تعديل بيانات العقد"
+                      onClick={() => setEditing({ ...r, phone: displayPhone(r.phone, cc), email: r.email ?? "" })}
+                    >
+                      <Pencil className="size-4" />
+                    </button>
+                    <button
+                      className="btn-ghost p-2 text-red-600 hover:bg-red-50"
+                      aria-label="حذف"
+                      title="حذف العقد"
+                      onClick={() => removeContract(r)}
+                    >
+                      <Trash2 className="size-4" />
+                    </button>
                   </div>
                 </li>
               ))}
@@ -229,6 +324,39 @@ export default function ArchivePage() {
             </ul>
           </div>
         </div>
+      )}
+      {editing && (
+        <Modal title="تعديل بيانات العقد" onClose={() => setEditing(null)}>
+          <div className="space-y-3">
+            <div>
+              <label className="label">الاسم الثلاثي</label>
+              <input className="input" value={editing.full_name} onChange={(e) => setEditing({ ...editing, full_name: e.target.value })} />
+            </div>
+            <div>
+              <label className="label">رقم الهوية</label>
+              <input className="input" dir="ltr" inputMode="numeric" value={editing.national_id} onChange={(e) => setEditing({ ...editing, national_id: e.target.value })} />
+            </div>
+            <div>
+              <label className="label">رقم الجوال</label>
+              <input className="input" dir="ltr" inputMode="tel" value={editing.phone} onChange={(e) => setEditing({ ...editing, phone: e.target.value })} />
+            </div>
+            <div>
+              <label className="label">البريد الإلكتروني</label>
+              <input className="input" dir="ltr" type="email" value={editing.email ?? ""} onChange={(e) => setEditing({ ...editing, email: e.target.value })} />
+            </div>
+            <p className="rounded-lg bg-gray-50 p-2 text-xs text-gray-500">
+              الوظيفة: {editing.role_name} · السنة: {editing.contract_year}
+            </p>
+          </div>
+          <div className="mt-5 flex gap-2">
+            <button className="btn-primary flex-1" onClick={saveEdit} disabled={savingEdit}>
+              {savingEdit && <Loader2 className="size-4 animate-spin" />} حفظ التعديل
+            </button>
+            <button className="btn-outline" onClick={() => setEditing(null)}>
+              إلغاء
+            </button>
+          </div>
+        </Modal>
       )}
     </div>
   );

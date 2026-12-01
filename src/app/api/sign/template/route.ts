@@ -1,4 +1,4 @@
-import { errorJson, isUuid, json, toPublicTemplate } from "@/lib/server-data";
+import { errorJson, isUuid, json, loadSettings, toPublicTemplate } from "@/lib/server-data";
 import { getServiceSupabase } from "@/lib/supabase/server";
 import type { ContractTemplate } from "@/lib/types";
 
@@ -17,7 +17,7 @@ export async function POST(req: Request) {
       return errorJson("ملف العقد لهذه الوظيفة غير مكتمل، يرجى التواصل مع الموارد البشرية", 404);
     if (tpl.mode === "editor" && !tpl.body_html?.trim())
       return errorJson("نص العقد لهذه الوظيفة فارغ، يرجى التواصل مع الموارد البشرية", 404);
-    return json({ role: { id: role.id, name: role.name }, template: toPublicTemplate(tpl) });
+    return json({ role: { id: role.id, name: role.name }, template: toPublicTemplate(tpl, await loadSettings()) });
   } catch (e) {
     return errorJson(e instanceof Error ? e.message : "خطأ في الخادم", 500);
   }

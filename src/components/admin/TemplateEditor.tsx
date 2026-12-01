@@ -18,6 +18,7 @@ import { PageHeader, useAdmin } from "./AdminShell";
 import RichEditor from "./RichEditor";
 import ContractPreview from "@/components/ContractPreview";
 import { toast } from "./toast";
+import { confirmDialog } from "./confirm";
 import { compressImage, docxToHtml, fileExt, pdfToImages } from "@/lib/file-tools";
 import {
   BUCKET_TEMPLATES,
@@ -149,6 +150,15 @@ export default function TemplateEditor() {
     if (!tpl || !role) return;
     if (tpl.mode === "pdf" && !pdfLocal && !tpl.pdf_page_paths.length) return toast("ارفع ملف PDF للعقد أولاً", "error");
     if (tpl.mode === "editor" && !tpl.body_html.replace(/<[^>]*>/g, "").trim()) return toast("نص العقد فارغ", "error");
+    const ok = await confirmDialog({
+      title: "تأكيد تعديل قالب العقد",
+      message: (
+        <>
+          سيتم اعتماد التعديلات على عقد وظيفة <b>{role.name}</b>، وتظهر للموظفين الذين لم يوقّعوا بعد. العقود الموقّعة سابقاً لا تتأثر.
+        </>
+      ),
+    });
+    if (!ok) return;
     const store = supabase.storage.from(BUCKET_TEMPLATES);
     const ts = Date.now();
     const oldPaths: string[] = [];
@@ -225,6 +235,39 @@ export default function TemplateEditor() {
     }
   };
 
+  const deleteTemplate = async () => {
+    if (!tpl || !role) return;
+    const ok = await confirmDialog({
+      title: "تأكيد حذف قالب العقد",
+      message: (
+        <>
+          سيتم حذف نص عقد وظيفة <b>{role.name}</b> والكليشة والملفات المرفوعة، ولن يتمكن الموظفون من التوقيع حتى تُعدّ عقداً جديداً. العقود الموقّعة تبقى في الأرشيف.
+        </>
+      ),
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      setSaving("جارٍ حذف القالب…");
+      const files = [tpl.background_path, tpl.source_file_path, ...(tpl.pdf_page_paths ?? [])].filter(Boolean) as string[];
+      const { error } = await supabase.from("contract_templates").delete().eq("id", tpl.id);
+      if (error) throw error;
+      if (files.length) await supabase.storage.from(BUCKET_TEMPLATES).remove(files);
+      setBgLocal(null);
+      setPdfLocal(null);
+      setDocxSource(null);
+      setRemoveBg(false);
+      setDirty(false);
+      toast("تم حذف قالب العقد");
+      setLoading(true);
+      await load();
+    } catch (e) {
+      toast("تعذر الحذف: " + (e as Error).message, "error");
+    } finally {
+      setSaving(null);
+    }
+  };
+
   // ----------------------------------------------------------------- المعاينة
   const v = tpl ? encodeURIComponent(tpl.updated_at) : "";
   const bgUrl = removeBg ? null : bgLocal?.url ?? (tpl?.background_path ? `/api/sign/asset?template=${tpl.id}&kind=bg&v=${v}` : null);
@@ -255,9 +298,13 @@ export default function TemplateEditor() {
         background_url: bgUrl,
         page_urls: pageUrls,
         version: tpl.updated_at,
+        logo_url:
+          settings.logo_path && settings.logo_on_contract !== false && tpl.mode === "editor" && !bgUrl
+            ? `/api/sign/asset?kind=logo&v=${encodeURIComponent(settings.logo_path)}`
+            : null,
       });
     }, 900);
-  }, [tpl, bgUrl, pageUrls]);
+  }, [tpl, bgUrl, pageUrls, settings.logo_path, settings.logo_on_contract]);
 
   const vars = useMemo(
     () =>
@@ -295,10 +342,19 @@ export default function TemplateEditor() {
         title={`عقد وظيفة: ${role.name}`}
         subtitle="صمّم نص العقد أو ارفع ملفاً جاهزاً، وأضف الكليشة الرسمية"
         actions={
-          <button className="btn-primary" onClick={save} disabled={Boolean(saving) || Boolean(processing)}>
-            {saving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}
-            {saving ?? (dirty ? "حفظ التغييرات" : "حفظ")}
-          </button>
+          <>
+            <button
+              className="btn-outline text-red-600 hover:bg-red-50"
+              onClick={deleteTemplate}
+              disabled={Boolean(saving) || Boolean(processing)}
+            >
+              <Trash2 className="size-4" /> حذف القالب
+            </button>
+            <button className="btn-primary" onClick={save} disabled={Boolean(saving) || Boolean(processing)}>
+              {saving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}
+              {saving ?? (dirty ? "حفظ التغييرات" : "حفظ")}
+            </button>
+          </>
         }
       />
 

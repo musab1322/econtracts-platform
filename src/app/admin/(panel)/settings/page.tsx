@@ -1,8 +1,11 @@
 "use client";
 import { useState } from "react";
-import { Building2, Loader2, MessageCircle, Save, Send, ShieldCheck } from "lucide-react";
+import { Building2, ImagePlus, Loader2, MessageCircle, Save, Send, ShieldCheck, Trash2 } from "lucide-react";
 import { PageHeader, useAdmin } from "@/components/admin/AdminShell";
 import { toast } from "@/components/admin/toast";
+import { confirmDialog } from "@/components/admin/confirm";
+import { BUCKET_TEMPLATES } from "@/lib/types";
+import { compressImage } from "@/lib/file-tools";
 import type { AppSettings } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -107,6 +110,48 @@ export default function SettingsPage() {
     toast("تم حفظ الإعدادات");
   };
 
+  const [logoBusy, setLogoBusy] = useState(false);
+  const logoSrc = settings.logo_path ? `/api/sign/asset?kind=logo&v=${encodeURIComponent(settings.logo_path)}` : null;
+
+  /** رفع شعار الجمعية (يُحفظ مباشرة) */
+  const uploadLogo = async (file: File) => {
+    if (!file.type.startsWith("image/")) return toast("اختر صورة (PNG أو JPG أو SVG)", "error");
+    setLogoBusy(true);
+    try {
+      // نحافظ على الشفافية للصور الصغيرة، ونضغط الكبيرة فقط
+      const keep = file.size <= 1.5 * 1024 * 1024 || file.type === "image/svg+xml";
+      const blob: Blob = keep ? file : await compressImage(file);
+      const ext = keep ? (file.type === "image/svg+xml" ? "svg" : file.type === "image/png" ? "png" : file.type === "image/webp" ? "webp" : "jpg") : "jpg";
+      const path = `branding/logo-${Date.now()}.${ext}`;
+      const store = supabase.storage.from(BUCKET_TEMPLATES);
+      const { error } = await store.upload(path, blob, { contentType: keep ? file.type : "image/jpeg", upsert: true });
+      if (error) throw error;
+      const { error: e2 } = await supabase.from("app_settings").update({ logo_path: path }).eq("id", 1);
+      if (e2) throw e2;
+      if (settings.logo_path) void store.remove([settings.logo_path]);
+      await reloadSettings();
+      setS((x) => ({ ...x, logo_path: path }));
+      toast("تم رفع الشعار");
+    } catch (e) {
+      const msg = (e as Error).message;
+      toast(msg.includes("logo_path") ? "يرجى تشغيل ملف التحديث 003_logo.sql في Supabase أولاً" : "تعذر رفع الشعار: " + msg, "error");
+    } finally {
+      setLogoBusy(false);
+    }
+  };
+
+  const removeLogo = async () => {
+    if (!settings.logo_path) return;
+    const ok = await confirmDialog({ title: "تأكيد حذف الشعار", message: "سيُزال الشعار من صفحة التوقيع ومن العقود الجديدة.", danger: true });
+    if (!ok) return;
+    const { error } = await supabase.from("app_settings").update({ logo_path: null }).eq("id", 1);
+    if (error) return toast(error.message, "error");
+    void supabase.storage.from(BUCKET_TEMPLATES).remove([settings.logo_path]);
+    await reloadSettings();
+    setS((x) => ({ ...x, logo_path: null }));
+    toast("تم حذف الشعار");
+  };
+
   const test = async () => {
     setTesting(true);
     setTestResult(null);
@@ -138,6 +183,47 @@ export default function SettingsPage() {
       />
 
       <Section icon={Building2} title="بيانات الجهة والعقود">
+        <div className="flex flex-wrap items-center gap-4 rounded-xl border border-dashed border-gray-300 p-4">
+          <div className="flex size-24 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-gray-50 ring-1 ring-gray-200">
+            {logoSrc ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={logoSrc} alt="شعار الجمعية" className="max-h-full max-w-full object-contain p-1" />
+            ) : (
+              <ImagePlus className="size-8 text-gray-300" />
+            )}
+          </div>
+          <div className="min-w-0 flex-1 space-y-2">
+            <p className="font-semibold text-gray-900">شعار الجمعية</p>
+            <p className="text-xs text-gray-500">يظهر في رأس صفحة التوقيع ولوحة التحكم، وأعلى العقود التي لا تحتوي على كليشة. يُفضّل PNG بخلفية شفافة.</p>
+            <div className="flex flex-wrap gap-2">
+              <label className={cn("btn-outline cursor-pointer px-3 py-1.5 text-xs", logoBusy && "pointer-events-none opacity-50")}>
+                {logoBusy ? <Loader2 className="size-3.5 animate-spin" /> : <ImagePlus className="size-3.5" />}
+                {settings.logo_path ? "تغيير الشعار" : "رفع الشعار"}
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = "";
+                    if (f) void uploadLogo(f);
+                  }}
+                />
+              </label>
+              {settings.logo_path && (
+                <button type="button" className="btn-ghost px-3 py-1.5 text-xs text-red-600" onClick={removeLogo}>
+                  <Trash2 className="size-3.5" /> حذف
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+        <Toggle
+          checked={s.logo_on_contract !== false}
+          onChange={(v) => set("logo_on_contract", v)}
+          label="إظهار الشعار أعلى العقد"
+          hint="يُطبّق على العقود المكتوبة بالمحرر بدون كليشة (الكليشة تحتوي عادةً على الشعار)"
+        />
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="اسم الجهة / الجمعية">
             <input className="input" value={s.org_name} onChange={(e) => set("org_name", e.target.value)} />

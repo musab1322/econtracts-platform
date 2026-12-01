@@ -11,7 +11,11 @@ export async function loadSettings(): Promise<AppSettings> {
   return data as AppSettings;
 }
 
-export function toPublicTemplate(t: ContractTemplate): PublicTemplate {
+export function logoUrl(settings: Pick<AppSettings, "logo_path">): string | null {
+  return settings.logo_path ? `/api/sign/asset?kind=logo&v=${encodeURIComponent(settings.logo_path)}` : null;
+}
+
+export function toPublicTemplate(t: ContractTemplate, settings?: AppSettings): PublicTemplate {
   const v = encodeURIComponent(t.updated_at);
   return {
     id: t.id,
@@ -29,6 +33,10 @@ export function toPublicTemplate(t: ContractTemplate): PublicTemplate {
       (_, i) => `/api/sign/asset?template=${t.id}&kind=page&i=${i}&v=${v}`,
     ),
     version: t.updated_at,
+    logo_url:
+      settings?.logo_on_contract !== false && t.mode === "editor" && !t.background_path && settings
+        ? logoUrl(settings)
+        : null,
   };
 }
 

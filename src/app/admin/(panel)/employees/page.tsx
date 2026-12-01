@@ -14,9 +14,10 @@ import {
 } from "lucide-react";
 import { PageHeader, useAdmin } from "@/components/admin/AdminShell";
 import Modal from "@/components/admin/Modal";
+import { confirmDialog } from "@/components/admin/confirm";
 import { toast } from "@/components/admin/toast";
 import { fetchAll } from "@/lib/admin-actions";
-import type { JobRole } from "@/lib/types";
+import { BUCKET_SIGNED, type JobRole } from "@/lib/types";
 import {
   displayPhone,
   normalizeEmail,
@@ -284,6 +285,18 @@ export default function EmployeesPage() {
       return;
     }
     const payload = { full_name, national_id, phone, email, role_id: editing.role_id };
+    if (
+      editing.id &&
+      !(await confirmDialog({
+        title: "تأكيد تعديل بيانات الموظف",
+        message: (
+          <>
+            سيتم حفظ التعديلات على بيانات <b>{full_name}</b>. العقود الموقّعة سابقاً تبقى كما هي في الأرشيف.
+          </>
+        ),
+      }))
+    )
+      return;
     const { error } = editing.id
       ? await supabase.from("employees").update(payload).eq("id", editing.id)
       : await supabase.from("employees").insert({ ...payload, source: "manual" });
@@ -297,8 +310,20 @@ export default function EmployeesPage() {
   };
 
   const remove = async (e: Employee) => {
-    if (!confirm(`حذف ${e.full_name}؟ سيتم حذف سجلات عقوده من الأرشيف أيضاً.`)) return;
+    const ok = await confirmDialog({
+      title: "تأكيد حذف الموظف",
+      message: (
+        <>
+          سيتم حذف <b>{e.full_name}</b> نهائياً مع جميع عقوده الموقّعة وملفاتها من الأرشيف. لا يمكن التراجع عن هذا الإجراء.
+        </>
+      ),
+      danger: true,
+    });
+    if (!ok) return;
+    const { data: cs } = await supabase.from("contracts").select("pdf_path,image_path,signature_path").eq("employee_id", e.id);
+    const files = (cs ?? []).flatMap((c) => [c.pdf_path, c.image_path, c.signature_path]).filter(Boolean) as string[];
     const { error } = await supabase.from("employees").delete().eq("id", e.id);
+    if (!error && files.length) await supabase.storage.from(BUCKET_SIGNED).remove(files);
     if (error) toast(error.message, "error");
     else {
       toast("تم الحذف");

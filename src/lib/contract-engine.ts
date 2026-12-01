@@ -152,7 +152,10 @@ export function buildContractHtml(input: RenderInput): string {
         </div>
       </div>`;
   }
-  return `<div class="contract-body">${body}</div>${block}`;
+  const logo = template.logo_url
+    ? `<div style="text-align:center;margin-bottom:14px"><img src="${escapeHtml(template.logo_url)}" alt="الشعار" style="height:80px;max-width:60%;object-fit:contain;display:inline-block" /></div>`
+    : "";
+  return `${logo}<div class="contract-body">${body}</div>${block}`;
 }
 
 const CONTRACT_CSS = `
