@@ -51,6 +51,39 @@ const PRESETS: Preset[] = [
     },
   },
   {
+    name: "سند (SanadWA)",
+    note: "ضع مفتاح API من سند في خانة التوكن، واستبدل PHONE_NUMBER_ID برقم المعرّف من لوحة سند، وecontracts_notice باسم القالب المعتمد لديك.",
+    values: {
+      whatsapp_endpoint: "https://api.sanadwa.com/v1/messages/template",
+      whatsapp_text_endpoint: "https://api.sanadwa.com/v1/messages/template",
+      whatsapp_body_format: "json",
+      whatsapp_auth_header: "Authorization",
+      whatsapp_token_prefix: "Bearer ",
+      whatsapp_body_template: JSON.stringify(
+        {
+          phone_number_id: "PHONE_NUMBER_ID",
+          to_phone: "{{phone_plus}}",
+          template_name: "econtracts_notice",
+          template_language: "ar",
+          template_params: ["{{org}}", "{{message_oneline}}"],
+        },
+        null,
+        2,
+      ),
+      whatsapp_text_body_template: JSON.stringify(
+        {
+          phone_number_id: "PHONE_NUMBER_ID",
+          to_phone: "{{phone_plus}}",
+          template_name: "econtracts_notice",
+          template_language: "ar",
+          template_params: ["{{org}}", "{{message_oneline}}"],
+        },
+        null,
+        2,
+      ),
+    },
+  },
+  {
     name: "WhatsApp Cloud API (Meta)",
     note: "استبدل PHONE_NUMBER_ID. تنبيه: Meta تشترط قوالب رسائل معتمدة لبدء المحادثة.",
     values: {
@@ -341,7 +374,7 @@ export default function SettingsPage() {
             </Field>
           </div>
           <p className="rounded-xl bg-gray-50 p-3 text-xs leading-6 text-gray-600" dir="ltr">
-            {"{{phone}} {{phone_plus}} {{message}} {{media_url}} {{image_url}} {{pdf_url}} {{file_name}} {{token}}"}
+            {"{{phone}} {{phone_plus}} {{message}} {{media_url}} {{image_url}} {{pdf_url}} {{file_name}} {{token}} {{message_oneline}} {{org}}"}
           </p>
         </div>
 

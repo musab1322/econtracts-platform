@@ -41,6 +41,9 @@ export async function sendWhatsApp(settings: AppSettings, p: WhatsAppPayload): P
     phone: p.phone,
     phone_plus: "+" + p.phone,
     message: p.message,
+    // لمتغيرات قوالب واتساب الرسمية (Meta/سند): لا تقبل أسطراً جديدة أو مسافات متتالية
+    message_oneline: p.message.replace(/\s*\n+\s*/g, " — ").replace(/\s{4,}/g, "   ").slice(0, 1000),
+    org: settings.org_name,
     caption: p.message,
     media_url: p.mediaUrl ?? p.imageUrl ?? p.pdfUrl ?? "",
     pdf_url: p.pdfUrl ?? "",
@@ -65,6 +68,9 @@ export async function sendWhatsApp(settings: AppSettings, p: WhatsAppPayload): P
   if (settings.whatsapp_token && settings.whatsapp_auth_header) {
     headers[settings.whatsapp_auth_header] = `${settings.whatsapp_token_prefix ?? ""}${settings.whatsapp_token}`;
   }
+
+  // سند (SanadWA) يدعم مفتاح منع التكرار
+  if (/sanadwa\.com/i.test(endpoint)) headers["Idempotency-Key"] = crypto.randomUUID();
 
   let init: RequestInit;
   if (settings.whatsapp_body_format === "form") {
