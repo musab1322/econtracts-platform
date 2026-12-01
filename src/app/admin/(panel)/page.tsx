@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { PageHeader, useAdmin } from "@/components/admin/AdminShell";
 import { toast } from "@/components/admin/toast";
+import { confirmDialog } from "@/components/admin/confirm";
 import { WhatsAppIcon } from "@/components/sign/SignFlow";
 import {
   downloadSigned,
@@ -99,7 +100,7 @@ export default function DashboardPage() {
       if (roleFilter !== "all" && (r.role_id ?? "none") !== roleFilter) return false;
       if (status === "signed" && !r.is_signed) return false;
       if (status === "pending" && r.is_signed) return false;
-      if (term && !r.full_name.includes(term) && !r.national_id.includes(term) && !r.phone.includes(term) && !(r.email ?? "").includes(term.toLowerCase())) return false;
+      if (term && !r.full_name.includes(term) && !r.national_id.includes(term) && !(r.phone ?? "").includes(term) && !(r.email ?? "").includes(term.toLowerCase())) return false;
       return true;
     });
   }, [rows, q, roleFilter, status]);
@@ -121,7 +122,12 @@ export default function DashboardPage() {
 
   const remindAll = async () => {
     if (!pendingFiltered.length) return;
-    if (!confirm(`سيتم إرسال تذكير عبر بوابة واتساب إلى ${pendingFiltered.length} موظف. متابعة؟`)) return;
+    const ok0 = await confirmDialog({
+      title: "تأكيد إرسال التذكير",
+      message: `سيتم إرسال تذكير عبر بوابة واتساب إلى ${pendingFiltered.length} موظف.`,
+      confirmText: "نعم، أرسل",
+    });
+    if (!ok0) return;
     setBulk({ done: 0, total: pendingFiltered.length });
     let ok = 0;
     for (let i = 0; i < pendingFiltered.length; i++) {
@@ -149,7 +155,7 @@ export default function DashboardPage() {
     const data = filtered.map((r) => ({
       الاسم: r.full_name,
       "رقم الهوية": r.national_id,
-      "رقم الجوال": displayPhone(r.phone, cc),
+      "رقم الجوال": displayPhone(r.phone ?? "", cc),
       "البريد الإلكتروني": r.email ?? "",
       الوظيفة: r.role_name ?? "",
       الحالة: r.is_signed ? "تم التوقيع" : "بانتظار التوقيع",
@@ -299,7 +305,7 @@ export default function DashboardPage() {
                     <td className="px-4 py-3 font-medium text-gray-900">{r.full_name}</td>
                     <td className="px-4 py-3 tabular-nums text-gray-600">{r.national_id}</td>
                     <td className="px-4 py-3 tabular-nums text-gray-600" dir="ltr" style={{ textAlign: "right" }}>
-                      {displayPhone(r.phone, cc)}
+                      {displayPhone(r.phone ?? "", cc)}
                     </td>
                     <td className="px-4 py-3 text-gray-600">{r.role_name ?? "—"}</td>
                     <td className="px-4 py-3">

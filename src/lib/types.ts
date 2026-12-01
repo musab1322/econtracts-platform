@@ -58,7 +58,7 @@ export interface EmployeeStatusRow {
   id: string;
   full_name: string;
   national_id: string;
-  phone: string;
+  phone: string | null;
   email: string | null;
   role_id: string | null;
   role_name: string | null;

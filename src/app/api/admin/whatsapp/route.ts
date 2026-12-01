@@ -1,7 +1,7 @@
 import { baseUrl, errorJson, isUuid, json, loadSettings } from "@/lib/server-data";
 import { getServiceSupabase, requireAdmin } from "@/lib/supabase/server";
 import { BUCKET_SIGNED } from "@/lib/types";
-import { fillVariables, normalizePhone, waMeLink } from "@/lib/utils";
+import { COMPLETE_PROFILE_MESSAGE, fillVariables, missingFields, normalizePhone, waMeLink } from "@/lib/utils";
 import { messageVars, sendWhatsApp } from "@/lib/whatsapp";
 
 /**
@@ -17,7 +17,7 @@ export async function POST(req: Request) {
 
   try {
     const b = (await req.json().catch(() => ({}))) as {
-      action?: "reminder" | "contract" | "test";
+      action?: "reminder" | "contract" | "test" | "complete";
       employee_id?: string;
       phone?: string;
       force_manual?: boolean;
@@ -40,10 +40,11 @@ export async function POST(req: Request) {
     if (!isUuid(b.employee_id)) return errorJson("الموظف غير محدد");
     const { data: emp } = await sb
       .from("employees")
-      .select("id,full_name,phone,invite_token,reminders_sent,job_roles(name)")
+      .select("id,full_name,phone,email,role_id,invite_token,reminders_sent,job_roles(name)")
       .eq("id", b.employee_id)
       .maybeSingle();
     if (!emp) return errorJson("الموظف غير موجود", 404);
+    if (!emp.phone) return errorJson("لا يوجد رقم جوال لهذا الموظف، أضفه أولاً");
     const roleName = (emp.job_roles as unknown as { name?: string } | null)?.name ?? "";
 
     let message: string;
@@ -75,6 +76,16 @@ export async function POST(req: Request) {
           year: settings.contract_year,
           contractUrl: media.pdf,
         }),
+        false,
+      );
+    } else if (b.action === "complete") {
+      const signUrl = `${baseUrl(req, settings)}/sign?t=${emp.invite_token}`;
+      message = fillVariables(
+        COMPLETE_PROFILE_MESSAGE,
+        {
+          ...messageVars({ name: emp.full_name, orgName: settings.org_name, role: roleName, signUrl }),
+          الناقص: missingFields(emp).join("، ") || "مراجعة البيانات",
+        },
         false,
       );
     } else {

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  CircleAlert,
   Download,
   FileUp,
   Loader2,
@@ -12,14 +13,17 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
+import { WhatsAppIcon } from "@/components/sign/SignFlow";
 import { PageHeader, useAdmin } from "@/components/admin/AdminShell";
 import Modal from "@/components/admin/Modal";
 import { confirmDialog } from "@/components/admin/confirm";
 import { toast } from "@/components/admin/toast";
-import { fetchAll } from "@/lib/admin-actions";
+import { fetchAll, requestCompletion } from "@/lib/admin-actions";
 import { BUCKET_SIGNED, type JobRole } from "@/lib/types";
 import {
+  cn,
   displayPhone,
+  missingFields,
   normalizeEmail,
   normalizeName,
   normalizeNationalId,
@@ -35,10 +39,11 @@ interface Employee {
   id: string;
   full_name: string;
   national_id: string;
-  phone: string;
+  phone: string | null;
   email: string | null;
   role_id: string | null;
   source: string;
+  invite_token: string;
 }
 
 interface ParsedRow {
@@ -49,7 +54,10 @@ interface ParsedRow {
   email: string;
   role: string;
   role_id: string | null;
+  /** أخطاء تمنع استيراد الصف (رقم الهوية فقط) */
   errors: string[];
+  /** بيانات ناقصة: يُستورد الصف ويُطلب إكمالها لاحقاً */
+  warnings: string[];
   newRole: boolean;
 }
 
@@ -106,8 +114,11 @@ export default function EmployeesPage() {
     const [r, e] = await Promise.all([
       supabase.from("job_roles").select("*").order("sort_order"),
       fetchAll<Employee>((f, t) =>
-        supabase.from("employees").select("id,full_name,national_id,phone,email,role_id,source").order("full_name").range(f, t),
-      ).catch(() => []),
+        supabase.from("employees").select("id,full_name,national_id,phone,email,role_id,source,invite_token").order("full_name").range(f, t),
+      ).catch((err: Error) => {
+        toast("تعذر تحميل الموظفين: " + err.message, "error");
+        return [] as Employee[];
+      }),
     ]);
     setRoles((r.data as JobRole[]) ?? []);
     setEmployees(e);
@@ -160,31 +171,34 @@ export default function EmployeesPage() {
         const role = normalizeName(get(cols!.role));
         const email = normalizeEmail(get(cols!.email));
         if (!full_name && !national_id && !phone) return;
+        // الصف لا يُرفض إلا إذا كان رقم الهوية مفقوداً أو غير صحيح؛ أي نقص آخر يُستورد مع تنبيه
         const errors: string[] = [];
-        const nameErr = validateFullName(full_name);
-        if (nameErr) errors.push(full_name ? "الاسم غير ثلاثي" : "الاسم مفقود");
-        if (cols!.email >= 0) {
-          const mErr = validateEmail(email);
-          if (mErr) errors.push(mErr);
-        }
+        const warnings: string[] = [];
         const idErr = validateNationalId(national_id, settings.strict_id_validation);
-        if (idErr) errors.push(idErr);
-        const pErr = validatePhone(phone);
-        if (pErr) errors.push(pErr);
+        if (idErr) errors.push(national_id ? idErr : "رقم الهوية مفقود");
         if (national_id && seen.has(national_id)) errors.push("رقم هوية مكرر في الملف");
         seen.add(national_id);
+        if (!full_name) warnings.push("الاسم ناقص");
+        else if (validateFullName(full_name)) warnings.push("الاسم غير ثلاثي");
+        const phoneOk = phone && !validatePhone(phone);
+        if (!phone) warnings.push("الجوال ناقص");
+        else if (!phoneOk) warnings.push("الجوال غير صحيح (لن يُحفظ)");
+        const emailOk = email && !validateEmail(email);
+        if (!email) warnings.push("البريد ناقص");
+        else if (!emailOk) warnings.push("البريد غير صحيح (لن يُحفظ)");
         const match = role ? roleMap.get(normRole(role)) : undefined;
         const newRole = Boolean(role && !match);
-        if (!role) errors.push("الوظيفة مفقودة");
+        if (!role) warnings.push("الوظيفة ناقصة");
         rows.push({
           line: headerIdx + 2 + i,
           full_name,
           national_id,
-          phone,
-          email,
+          phone: phoneOk ? phone : "",
+          email: emailOk ? email : "",
           role,
           role_id: match?.id ?? null,
           errors,
+          warnings,
           newRole,
         });
       });
@@ -202,14 +216,13 @@ export default function EmployeesPage() {
     if (!parsed) return null;
     const errs = parsed.filter((r) => r.errors.length).length;
     const newRoles = [...new Set(parsed.filter((r) => r.newRole && !r.errors.length).map((r) => r.role))];
-    const blockedByRole = createRoles ? 0 : parsed.filter((r) => r.newRole && !r.errors.length).length;
     const existing = new Set(employees.map((e) => e.national_id));
-    const valid = parsed.filter((r) => !r.errors.length && (createRoles || !r.newRole));
+    const valid = parsed.filter((r) => !r.errors.length);
     return {
       total: parsed.length,
       errs,
+      incomplete: valid.filter((r) => r.warnings.length).length,
       newRoles,
-      blockedByRole,
       valid: valid.length,
       updates: valid.filter((r) => existing.has(r.national_id)).length,
     };
@@ -240,16 +253,21 @@ export default function EmployeesPage() {
           })),
         );
       }
+      // دمج مع البيانات الموجودة: الخانة الفارغة في الملف لا تمسح قيمة محفوظة مسبقاً
+      const byNid = new Map(employees.map((e) => [e.national_id, e]));
       const valid = parsed
-        .filter((r) => !r.errors.length && (createRoles || !r.newRole))
-        .map((r) => ({
-          full_name: r.full_name,
-          national_id: r.national_id,
-          phone: r.phone,
-          ...(hasEmailCol ? { email: r.email } : {}),
-          role_id: roleIdByName.get(normRole(r.role)) ?? null,
-          source: "import",
-        }));
+        .filter((r) => !r.errors.length)
+        .map((r) => {
+          const old = byNid.get(r.national_id);
+          return {
+            full_name: r.full_name || old?.full_name || "",
+            national_id: r.national_id,
+            phone: r.phone || old?.phone || null,
+            email: r.email || old?.email || null,
+            role_id: (r.role && roleIdByName.get(normRole(r.role))) || old?.role_id || null,
+            source: old?.source ?? "import",
+          };
+        });
       for (let i = 0; i < valid.length; i += 500) {
         setImporting(`جارٍ الاستيراد ${Math.min(i + 500, valid.length)} / ${valid.length}…`);
         const { error } = await supabase
@@ -261,7 +279,13 @@ export default function EmployeesPage() {
       setParsed(null);
       await load();
     } catch (e) {
-      toast("فشل الاستيراد: " + (e as Error).message, "error");
+      const msg = (e as Error).message;
+      toast(
+        /null value in column "phone"/.test(msg)
+          ? "لاستيراد موظفين بدون رقم جوال شغّل ملف التحديث 004_optional_fields.sql في Supabase أولاً"
+          : "فشل الاستيراد: " + msg,
+        "error",
+      );
     } finally {
       setImporting(null);
     }
@@ -274,17 +298,17 @@ export default function EmployeesPage() {
     const national_id = normalizeNationalId(editing.national_id ?? "");
     const phone = normalizePhone(editing.phone ?? "", cc);
     const email = normalizeEmail(editing.email ?? "");
+    // الهوية فقط إلزامية؛ الخانات الفارغة مسموحة (تظهر كبيانات ناقصة)، أما القيمة المكتوبة فيجب أن تكون صحيحة
     const err =
-      validateFullName(full_name) ||
-      validateEmail(email) ||
       validateNationalId(national_id, settings.strict_id_validation) ||
-      validatePhone(phone) ||
-      (!editing.role_id && "اختر الوظيفة");
+      (phone && validatePhone(phone)) ||
+      (email && validateEmail(email));
     if (err) {
       toast(err, "error");
       return;
     }
-    const payload = { full_name, national_id, phone, email, role_id: editing.role_id };
+    const payload = { full_name, national_id, phone: phone || null, email: email || null, role_id: editing.role_id || null };
+    const missing = missingFields(payload);
     if (
       editing.id &&
       !(await confirmDialog({
@@ -301,12 +325,30 @@ export default function EmployeesPage() {
       ? await supabase.from("employees").update(payload).eq("id", editing.id)
       : await supabase.from("employees").insert({ ...payload, source: "manual" });
     if (error) {
-      toast(error.code === "23505" ? "رقم الهوية مسجل مسبقاً" : error.message, "error");
+      toast(
+        error.code === "23505"
+          ? "رقم الهوية مسجل مسبقاً"
+          : /null value in column "phone"/.test(error.message)
+            ? "لحفظ موظف بدون جوال شغّل ملف التحديث 004_optional_fields.sql في Supabase أولاً"
+            : error.message,
+        "error",
+      );
       return;
     }
-    toast("تم الحفظ");
+    toast(missing.length ? `تم الحفظ — بيانات ناقصة: ${missing.join("، ")}` : "تم الحفظ", missing.length ? "info" : "success");
     setEditing(null);
     void load();
+  };
+
+  const askToComplete = async (e: Employee) => {
+    const missing = missingFields(e);
+    if (!e.phone) return toast("لا يوجد رقم جوال لهذا الموظف، أضفه أولاً ليمكن مراسلته", "error");
+    try {
+      const ch = await requestCompletion(settings, { ...e, phone: e.phone, role_name: roleById.get(e.role_id ?? "")?.name }, missing);
+      toast(ch === "api" ? "تم إرسال طلب إكمال البيانات عبر واتساب" : "تم فتح واتساب لإرسال الطلب");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
   };
 
   const remove = async (e: Employee) => {
@@ -331,10 +373,17 @@ export default function EmployeesPage() {
     }
   };
 
+  const [onlyIncomplete, setOnlyIncomplete] = useState(false);
+  const missingById = useMemo(() => new Map(employees.map((e) => [e.id, missingFields(e)])), [employees]);
+  const incompleteCount = useMemo(() => [...missingById.values()].filter((m) => m.length).length, [missingById]);
   const list = useMemo(() => {
     const t = q.trim();
-    return t ? employees.filter((e) => e.full_name.includes(t) || e.national_id.includes(t)) : employees;
-  }, [employees, q]);
+    return employees.filter(
+      (e) =>
+        (!onlyIncomplete || missingById.get(e.id)?.length) &&
+        (!t || e.full_name.includes(t) || e.national_id.includes(t) || (e.phone ?? "").includes(t)),
+    );
+  }, [employees, q, onlyIncomplete, missingById]);
 
   return (
     <div>
@@ -354,7 +403,7 @@ export default function EmployeesPage() {
           <div>
             <h2 className="font-bold text-gray-900">رفع ملف إكسل (Excel/CSV)</h2>
             <p className="mt-1 text-sm text-gray-500">
-              الأعمدة: <b>الاسم الثلاثي</b>، <b>رقم الهوية</b>، <b>رقم الجوال</b>، <b>البريد الإلكتروني</b>، <b>الوظيفة</b>. الموظفون الموجودون مسبقاً يتم تحديث بياناتهم. إن لم يتضمن الملف عمود البريد يُطلب من الموظف إدخاله عند التوقيع.
+              الأعمدة: <b>الاسم الثلاثي</b>، <b>رقم الهوية</b>، <b>رقم الجوال</b>، <b>البريد الإلكتروني</b>، <b>الوظيفة</b>. رقم الهوية فقط إلزامي، والبيانات الناقصة تُستورد وتظهر بعلامة لإكمالها. الموظفون الموجودون مسبقاً تُحدَّث بياناتهم دون مسح ما هو محفوظ.
             </p>
           </div>
           <button className="btn-outline" onClick={downloadTemplate}>
@@ -390,7 +439,8 @@ export default function EmployeesPage() {
               <span className="badge bg-gray-100 text-gray-700">{summary.total} صف</span>
               <span className="badge bg-brand-50 text-brand-700">{summary.valid} صالح</span>
               {summary.updates > 0 && <span className="badge bg-blue-50 text-blue-700">{summary.updates} تحديث</span>}
-              {summary.errs > 0 && <span className="badge bg-red-50 text-red-700">{summary.errs} خطأ</span>}
+              {summary.incomplete > 0 && <span className="badge bg-amber-50 text-amber-700">{summary.incomplete} بيانات ناقصة</span>}
+              {summary.errs > 0 && <span className="badge bg-red-50 text-red-700">{summary.errs} خطأ في الهوية</span>}
             </div>
             {summary.newRoles.length > 0 && (
               <label className="mt-3 flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-800">
@@ -415,7 +465,7 @@ export default function EmployeesPage() {
                 </thead>
                 <tbody className="divide-y divide-gray-100">
                   {parsed.slice(0, 500).map((r) => (
-                    <tr key={r.line} className={r.errors.length ? "bg-red-50/50" : ""}>
+                    <tr key={r.line} className={r.errors.length ? "bg-red-50/50" : r.warnings.length ? "bg-amber-50/40" : ""}>
                       <td className="px-3 py-1.5 text-gray-400">{r.line}</td>
                       <td className="px-3 py-1.5">{r.full_name}</td>
                       <td className="px-3 py-1.5 tabular-nums">{r.national_id}</td>
@@ -436,6 +486,10 @@ export default function EmployeesPage() {
                           <span className="flex items-center gap-1 text-red-600">
                             <AlertTriangle className="size-3.5" /> {r.errors.join("، ")}
                           </span>
+                        ) : r.warnings.length ? (
+                          <span className="flex items-center gap-1 text-amber-700">
+                            <CircleAlert className="size-3.5" /> {r.warnings.join("، ")}
+                          </span>
                         ) : (
                           <CheckCircle2 className="size-4 text-brand-600" />
                         )}
@@ -454,7 +508,10 @@ export default function EmployeesPage() {
                 إلغاء
               </button>
             </div>
-            {summary.errs > 0 && <p className="mt-2 text-xs text-gray-500">الصفوف التي تحتوي أخطاء لن يتم استيرادها.</p>}
+            <p className="mt-2 text-xs text-gray-500">
+              {summary.incomplete > 0 && "الصفوف ذات البيانات الناقصة تُستورد، وتظهر بعلامة في القائمة لإكمالها أو مراسلة الموظف. "}
+              {summary.errs > 0 && "الصفوف بدون رقم هوية صحيح لن تُستورد."}
+            </p>
           </div>
         )}
       </section>
@@ -462,7 +519,21 @@ export default function EmployeesPage() {
       {/* القائمة */}
       <section className="card mt-4 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 p-3">
-          <h2 className="px-1 font-bold text-gray-900">القائمة ({employees.length})</h2>
+          <div className="flex flex-wrap items-center gap-2 px-1">
+            <h2 className="font-bold text-gray-900">القائمة ({employees.length})</h2>
+            {incompleteCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setOnlyIncomplete((v) => !v)}
+                className={cn(
+                  "badge cursor-pointer",
+                  onlyIncomplete ? "bg-amber-500 text-white" : "bg-amber-50 text-amber-700 hover:bg-amber-100",
+                )}
+              >
+                <CircleAlert className="size-3.5" /> {incompleteCount} بيانات ناقصة
+              </button>
+            )}
+          </div>
           <div className="relative w-full sm:w-72">
             <Search className="pointer-events-none absolute right-3 top-1/2 size-4 -translate-y-1/2 text-gray-400" />
             <input className="input pr-9" placeholder="بحث بالاسم أو الهوية" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -474,12 +545,26 @@ export default function EmployeesPage() {
           </div>
         ) : (
           <ul className="max-h-[60vh] divide-y divide-gray-100 overflow-auto">
-            {list.map((e) => (
-              <li key={e.id} className="flex items-center justify-between gap-3 px-4 py-3">
+            {list.map((e) => {
+              const missing = missingById.get(e.id) ?? [];
+              return (
+              <li key={e.id} className={cn("flex items-center justify-between gap-3 px-4 py-3", missing.length > 0 && "bg-amber-50/40")}>
                 <div className="min-w-0">
-                  <p className="truncate font-medium text-gray-900">{e.full_name}</p>
+                  <p className="flex items-center gap-1.5 truncate font-medium text-gray-900">
+                    {missing.length > 0 && (
+                      <span title={`ناقص: ${missing.join("، ")}`}>
+                        <CircleAlert className="size-4 shrink-0 text-amber-500" />
+                      </span>
+                    )}
+                    {e.full_name || <span className="text-gray-400">بدون اسم</span>}
+                  </p>
                   <p className="text-xs text-gray-500">
-                    <span className="tabular-nums">{e.national_id}</span> · <span dir="ltr">{displayPhone(e.phone, cc)}</span> ·{" "}
+                    <span className="tabular-nums">{e.national_id}</span> ·{" "}
+                    {e.phone && (
+                      <>
+                        <span dir="ltr">{displayPhone(e.phone, cc)}</span> ·{" "}
+                      </>
+                    )}
                     {e.email && (
                       <>
                         <span dir="ltr">{e.email}</span> ·{" "}
@@ -488,9 +573,21 @@ export default function EmployeesPage() {
                     {roleById.get(e.role_id ?? "")?.name ?? "بدون وظيفة"}
                     {e.source === "self" && <span className="mr-1 text-amber-600">(سجّل ذاتياً)</span>}
                   </p>
+                  {missing.length > 0 && <p className="mt-0.5 text-xs font-medium text-amber-700">ناقص: {missing.join("، ")}</p>}
                 </div>
                 <div className="flex shrink-0 gap-1">
-                  <button className="btn-ghost p-2" onClick={() => setEditing({ ...e, phone: displayPhone(e.phone, cc), email: e.email ?? "" })} aria-label="تعديل">
+                  {missing.length > 0 && (
+                    <button
+                      className="btn-ghost p-2 text-[#128C7E] disabled:opacity-30"
+                      onClick={() => askToComplete(e)}
+                      disabled={!e.phone}
+                      aria-label="طلب إكمال البيانات"
+                      title={e.phone ? "إرسال رسالة واتساب للموظف لإكمال بياناته" : "لا يوجد رقم جوال"}
+                    >
+                      <WhatsAppIcon className="size-4" />
+                    </button>
+                  )}
+                  <button className="btn-ghost p-2" onClick={() => setEditing({ ...e, phone: displayPhone(e.phone ?? "", cc), email: e.email ?? "" })} aria-label="تعديل">
                     <Pencil className="size-4" />
                   </button>
                   <button className="btn-ghost p-2 text-red-600" onClick={() => remove(e)} aria-label="حذف">
@@ -498,7 +595,8 @@ export default function EmployeesPage() {
                   </button>
                 </div>
               </li>
-            ))}
+              );
+            })}
             {!list.length && <li className="p-8 text-center text-sm text-gray-500">لا يوجد موظفون</li>}
           </ul>
         )}

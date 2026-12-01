@@ -72,7 +72,7 @@ create table if not exists public.employees (
   id               uuid primary key default gen_random_uuid(),
   full_name        text not null,
   national_id      text not null unique,
-  phone            text not null,                  -- بصيغة دولية بدون + (مثال 9665XXXXXXXX)
+  phone            text,                           -- بصيغة دولية بدون + (مثال 9665XXXXXXXX)، قد يكون ناقصاً ويُستكمل لاحقاً
   email            text,
   role_id          uuid references public.job_roles(id) on delete set null,
   invite_token     uuid not null unique default gen_random_uuid(), -- رابط التوقيع الشخصي

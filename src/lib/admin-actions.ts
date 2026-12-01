@@ -1,7 +1,7 @@
 "use client";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { BUCKET_SIGNED, type AppSettings } from "./types";
-import { fillVariables, waMeLink } from "./utils";
+import { COMPLETE_PROFILE_MESSAGE, fillVariables, waMeLink } from "./utils";
 
 export function siteBase(settings: AppSettings): string {
   return (settings.public_base_url || window.location.origin).replace(/\/+$/, "");
@@ -29,8 +29,9 @@ async function callWhatsApp(body: Record<string, unknown>) {
  */
 export async function sendReminder(
   settings: AppSettings,
-  emp: { id: string; full_name: string; phone: string; invite_token: string; role_name?: string | null },
+  emp: { id: string; full_name: string; phone: string | null; invite_token: string; role_name?: string | null },
 ): Promise<"api" | "manual"> {
+  if (!emp.phone) throw new Error("لا يوجد رقم جوال لهذا الموظف، أضفه من قسم الموظفين");
   if (!settings.whatsapp_enabled || !settings.whatsapp_endpoint) {
     const msg = fillVariables(
       settings.whatsapp_reminder_message,
@@ -48,6 +49,35 @@ export async function sendReminder(
     return "manual";
   }
   const r = await callWhatsApp({ action: "reminder", employee_id: emp.id });
+  if (!r.ok) {
+    if (r.manual_url) window.open(r.manual_url, "_blank", "noopener");
+    throw new Error("فشل الإرسال عبر البوابة: " + (r.error ?? "").slice(0, 120));
+  }
+  return "api";
+}
+
+/** طلب إكمال بيانات الملف من الموظف عبر واتساب (مع رابط التوقيع الشخصي) */
+export async function requestCompletion(
+  settings: AppSettings,
+  emp: { id: string; full_name: string; phone: string; invite_token: string; role_name?: string | null },
+  missing: string[],
+): Promise<"api" | "manual"> {
+  if (!settings.whatsapp_enabled || !settings.whatsapp_endpoint) {
+    const msg = fillVariables(
+      COMPLETE_PROFILE_MESSAGE,
+      {
+        الاسم: emp.full_name || "",
+        الجهة: settings.org_name,
+        الناقص: missing.join("، "),
+        رابط_التوقيع: signLink(settings, emp.invite_token),
+      },
+      false,
+    );
+    window.open(waMeLink(emp.phone, msg), "_blank", "noopener");
+    void callWhatsApp({ action: "complete", employee_id: emp.id, force_manual: true }).catch(() => undefined);
+    return "manual";
+  }
+  const r = await callWhatsApp({ action: "complete", employee_id: emp.id });
   if (!r.ok) {
     if (r.manual_url) window.open(r.manual_url, "_blank", "noopener");
     throw new Error("فشل الإرسال عبر البوابة: " + (r.error ?? "").slice(0, 120));

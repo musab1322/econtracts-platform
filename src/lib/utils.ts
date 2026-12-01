@@ -223,3 +223,22 @@ export function slugify(): string {
 export function cn(...classes: Array<string | false | null | undefined>): string {
   return classes.filter(Boolean).join(" ");
 }
+
+/** البيانات الناقصة في ملف الموظف (لا تمنع الحفظ، وتُعرض كتنبيه) */
+export function missingFields(e: {
+  full_name?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  role_id?: string | null;
+}): string[] {
+  const out: string[] = [];
+  if (!e.full_name?.trim()) out.push("الاسم");
+  else if (validateFullName(e.full_name)) out.push("الاسم الثلاثي");
+  if (!e.phone || validatePhone(e.phone)) out.push("رقم الجوال");
+  if (!e.email || validateEmail(e.email)) out.push("البريد الإلكتروني");
+  if (!e.role_id) out.push("الوظيفة");
+  return out;
+}
+
+export const COMPLETE_PROFILE_MESSAGE =
+  "مرحباً {{الاسم}}، نأمل استكمال بيانات ملفك لدى {{الجهة}} ({{الناقص}}) ثم توقيع عقدك عبر الرابط التالي: {{رابط_التوقيع}}";

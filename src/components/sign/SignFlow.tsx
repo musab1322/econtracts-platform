@@ -32,6 +32,7 @@ import {
   cn,
   displayPhone,
   formatGregorian,
+  missingFields,
   normalizeEmail,
   normalizeName,
   normalizeNationalId,
@@ -129,10 +130,23 @@ export default function SignFlow() {
 
   const cc = config?.default_country_code ?? "966";
   const registered = Boolean(lookup?.found);
+  const alreadySigned = Boolean(lookup?.already_signed);
   const roleLocked = registered && Boolean(lookup?.employee?.role_id);
   // بيانات الموظف المسجل تُعرض للتأكيد، ولا تُفتح للتعديل إلا عند الضغط على "تعديل"
-  const fieldsLocked = registered && !editing && lookup?.employee?.name_complete !== false;
-  const alreadySigned = Boolean(lookup?.already_signed);
+  // كل خانة تُقفل فقط إذا كانت قيمتها المسجلة مكتملة وصحيحة؛ الخانات الناقصة تبقى مفتوحة للإكمال
+  const le = lookup?.employee;
+  const lockBase = registered && !editing && !alreadySigned;
+  const nameLocked = lockBase && Boolean(le?.full_name) && !validateFullName(le?.full_name ?? "");
+  const phoneLocked = lockBase && Boolean(le?.phone) && !validatePhone(normalizePhone(le?.phone ?? "", config?.default_country_code ?? "966"));
+  const emailLocked = lockBase && Boolean(le?.email) && !validateEmail(normalizeEmail(le?.email ?? ""));
+  const missingInfo = registered && le
+    ? missingFields({
+        full_name: le.full_name,
+        phone: le.phone ? normalizePhone(le.phone, config?.default_country_code ?? "966") : "",
+        email: le.email ? normalizeEmail(le.email) : "",
+        role_id: le.role_id,
+      })
+    : [];
 
   const applyLookup = (r: LookupResult) => {
     setLookup(r);
@@ -483,6 +497,11 @@ export default function SignFlow() {
                 <ShieldCheck className="mt-0.5 size-5 shrink-0 text-brand-600" />
                 <div className="min-w-0 flex-1 text-sm">
                   <p className="font-semibold">تم العثور على بياناتك المسجلة لدى الموارد البشرية.</p>
+                  {missingInfo.length > 0 && (
+                    <p className="mt-2 rounded-lg bg-amber-100/70 px-3 py-2 font-medium leading-6 text-amber-800">
+                      ملفك ينقصه: {missingInfo.join("، ")}. يرجى إكمال الخانات المفتوحة أدناه.
+                    </p>
+                  )}
                   <p className="mt-1 leading-6 text-gray-600">
                     {editing
                       ? "عدّل البيانات غير الصحيحة، وسيتم حفظ التعديل في سجلك عند اعتماد العقد."
@@ -515,11 +534,11 @@ export default function SignFlow() {
                   }
                 >
                   <input
-                    className={cn("input", fieldsLocked && "bg-gray-50")}
+                    className={cn("input", nameLocked && "bg-gray-50")}
                     autoComplete="name"
                     placeholder="مثال: أحمد محمد عبدالله العلي"
                     value={fullName}
-                    readOnly={fieldsLocked}
+                    readOnly={nameLocked}
                     onChange={(e) => {
                       setFullName(e.target.value);
                       setErrors((x) => ({ ...x, fullName: "" }));
@@ -534,13 +553,13 @@ export default function SignFlow() {
                   hint="سيتم إرسال نسخة العقد الموقّع إلى هذا الرقم عبر واتساب"
                 >
                   <input
-                    className={cn("input tracking-wider", fieldsLocked && "bg-gray-50")}
+                    className={cn("input tracking-wider", phoneLocked && "bg-gray-50")}
                     inputMode="tel"
                     autoComplete="tel"
                     dir="ltr"
                     placeholder="05XXXXXXXX"
                     value={phone}
-                    readOnly={fieldsLocked}
+                    readOnly={phoneLocked}
                     onChange={(e) => {
                       setPhone(e.target.value);
                       setErrors((x) => ({ ...x, phone: "" }));
@@ -550,14 +569,14 @@ export default function SignFlow() {
 
                 <Field label="البريد الإلكتروني" required error={errors.email}>
                   <input
-                    className={cn("input", fieldsLocked && "bg-gray-50")}
+                    className={cn("input", emailLocked && "bg-gray-50")}
                     type="email"
                     inputMode="email"
                     autoComplete="email"
                     dir="ltr"
                     placeholder="name@example.com"
                     value={email}
-                    readOnly={fieldsLocked && Boolean(lookup?.employee?.email)}
+                    readOnly={emailLocked}
                     onChange={(e) => {
                       setEmail(e.target.value);
                       setErrors((x) => ({ ...x, email: "" }));

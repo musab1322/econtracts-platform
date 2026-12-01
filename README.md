@@ -41,7 +41,7 @@
    select id from auth.users where email = 'hr@example.org';
    ```
 
-> **ترقية مشروع قائم:** شغّل ملفات `supabase/migrations/` بالترتيب (`002_email_signature.sql` ثم `003_logo.sql`) في SQL Editor. التثبيت الجديد يكفيه `schema.sql`.
+> **ترقية مشروع قائم:** شغّل ملفات `supabase/migrations/` بالترتيب (`002_email_signature.sql` ثم `003_logo.sql` ثم `004_optional_fields.sql`) في SQL Editor. التثبيت الجديد يكفيه `schema.sql`.
 
 ### 2) تشغيل المشروع
 ```bash

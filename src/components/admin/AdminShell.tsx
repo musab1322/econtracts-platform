@@ -49,6 +49,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
   const [state, setState] = useState<"loading" | "denied" | "ready" | "error">("loading");
   const [error, setError] = useState("");
   const [ctx, setCtx] = useState<AdminCtx | null>(null);
+  const [schemaIssues, setSchemaIssues] = useState<string[]>([]);
 
   const load = useCallback(async () => {
     try {
@@ -76,6 +77,19 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
       };
       setCtx({ supabase, settings, reloadSettings, email: u.user.email ?? "" });
       setState("ready");
+      // فحص أن تحديثات قاعدة البيانات (migrations) مطبّقة، لعرض رسالة واضحة بدلاً من أخطاء متفرقة
+      void (async () => {
+        const checks: Array<[string, PromiseLike<{ error: { message: string } | null }>]> = [
+          ["002_email_signature.sql", supabase.from("contracts").select("email").limit(1)],
+          ["003_logo.sql", supabase.from("app_settings").select("logo_path").limit(1)],
+        ];
+        const missing: string[] = [];
+        for (const [file, q] of checks) {
+          const { error } = await q;
+          if (error && /does not exist|schema cache/i.test(error.message)) missing.push(file);
+        }
+        setSchemaIssues(missing);
+      })();
     } catch (e) {
       setError((e as Error).message);
       setState("error");
@@ -189,7 +203,18 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
           </button>
         </header>
 
-        <main className="min-w-0 flex-1 px-3 py-4 pb-24 sm:px-6 lg:py-8 lg:pb-8">{children}</main>
+        <main className="min-w-0 flex-1 px-3 py-4 pb-24 sm:px-6 lg:py-8 lg:pb-8">
+          {schemaIssues.length > 0 && (
+            <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+              <p className="font-bold">قاعدة البيانات تحتاج تحديثاً</p>
+              <p className="mt-1 leading-6">
+                بعض الأقسام لن تعمل حتى تشغّل الملفات التالية بالترتيب في Supabase ← SQL Editor:{" "}
+                <b dir="ltr">{schemaIssues.join(" ، ")}</b> (من مجلد supabase/migrations في المستودع).
+              </p>
+            </div>
+          )}
+          {children}
+        </main>
         <Toaster />
         <ConfirmHost />
 
