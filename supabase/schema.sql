@@ -318,12 +318,12 @@ alter table public.employees add column if not exists edit_token uuid unique;
 alter table public.employees add column if not exists edit_token_expires_at timestamptz;
 
 alter table public.edit_requests enable row level security;
-drop policy if exists edit_requests_admin_all on public.edit_requests;
-create policy edit_requests_admin_all on public.edit_requests
-  for all to authenticated using (public.is_admin()) with check (public.is_admin());
-
 do $$
 begin
+  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'edit_requests' and policyname = 'edit_requests_admin_all') then
+    create policy edit_requests_admin_all on public.edit_requests
+      for all to authenticated using (public.is_admin()) with check (public.is_admin());
+  end if;
   begin
     alter publication supabase_realtime add table public.edit_requests;
   exception when duplicate_object then null; when undefined_object then null;
