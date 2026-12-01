@@ -37,6 +37,7 @@ export async function notifyEmployee(
     contractId?: string | null;
     phone: string;
     message: string;
+    name?: string;
     media?: { pdf?: string; image?: string; fileName?: string };
     forceManual?: boolean;
   },
@@ -56,6 +57,7 @@ export async function notifyEmployee(
   const r = await sendWhatsApp(settings, {
     phone: p.phone,
     message: p.message,
+    name: p.name,
     mediaUrl: p.media?.image,
     imageUrl: p.media?.image,
     pdfUrl: p.media?.pdf,

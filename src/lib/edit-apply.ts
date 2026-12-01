@@ -134,6 +134,7 @@ export async function notifyEditApproved(
     contractId: c?.id ?? null,
     phone: data.phone,
     message,
+    name: data.full_name,
     media: links ?? undefined,
     forceManual,
   });
@@ -151,5 +152,5 @@ export async function notifyEditRejected(
     { الاسم: emp.full_name, الجهة: settings.org_name, سبب: reason ? ` السبب: ${reason}.` : "" },
     false,
   );
-  return notifyEmployee(sb, settings, { employeeId: emp.id, phone: emp.phone, message, forceManual });
+  return notifyEmployee(sb, settings, { employeeId: emp.id, phone: emp.phone, message, name: emp.full_name, forceManual });
 }

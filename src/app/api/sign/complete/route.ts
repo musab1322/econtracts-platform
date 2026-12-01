@@ -61,6 +61,7 @@ export async function POST(req: Request) {
       const r = await sendWhatsApp(settings, {
         phone: c.phone,
         message,
+        name: c.full_name,
         mediaUrl: imgLink.signedUrl,
         imageUrl: imgLink.signedUrl,
         pdfUrl: pdfLink.signedUrl,

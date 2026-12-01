@@ -52,20 +52,33 @@ const PRESETS: Preset[] = [
   },
   {
     name: "سند (SanadWA)",
-    note: "ضع مفتاح API من سند في خانة التوكن، واستبدل PHONE_NUMBER_ID برقم المعرّف من لوحة سند، وecontracts_notice باسم القالب المعتمد لديك.",
+    note: "ضع مفتاح API من سند في خانة التوكن، واستبدل PHONE_NUMBER_ID (في الخانتين) بمعرّف رقمك في سند. يلزم قالبان معتمدان: econtracts_contract (برأس مستند PDF) وecontracts_notice (نصي).",
     values: {
       whatsapp_endpoint: "https://api.sanadwa.com/v1/messages/template",
       whatsapp_text_endpoint: "https://api.sanadwa.com/v1/messages/template",
       whatsapp_body_format: "json",
       whatsapp_auth_header: "Authorization",
       whatsapp_token_prefix: "Bearer ",
+      // رسالة العقد: قالب برأس "مستند" يحمل ملف PDF الموقّع (صيغة WhatsApp Cloud API)
       whatsapp_body_template: JSON.stringify(
         {
           phone_number_id: "PHONE_NUMBER_ID",
           to_phone: "{{phone_plus}}",
-          template_name: "econtracts_notice",
+          template_name: "econtracts_contract",
           template_language: "ar",
-          template_params: ["{{org}}", "{{message_oneline}}"],
+          template_components: [
+            {
+              type: "header",
+              parameters: [{ type: "document", document: { link: "{{pdf_url}}", filename: "{{file_name}}" } }],
+            },
+            {
+              type: "body",
+              parameters: [
+                { type: "text", text: "{{name}}" },
+                { type: "text", text: "{{org}}" },
+              ],
+            },
+          ],
         },
         null,
         2,
@@ -374,7 +387,7 @@ export default function SettingsPage() {
             </Field>
           </div>
           <p className="rounded-xl bg-gray-50 p-3 text-xs leading-6 text-gray-600" dir="ltr">
-            {"{{phone}} {{phone_plus}} {{message}} {{media_url}} {{image_url}} {{pdf_url}} {{file_name}} {{token}} {{message_oneline}} {{org}}"}
+            {"{{phone}} {{phone_plus}} {{message}} {{media_url}} {{image_url}} {{pdf_url}} {{file_name}} {{token}} {{message_oneline}} {{org}} {{name}}"}
           </p>
         </div>
 

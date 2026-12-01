@@ -46,7 +46,7 @@ export async function POST(req: Request) {
         { الاسم: emp.full_name, الجهة: settings.org_name, رابط_التعديل: link },
         false,
       );
-      const wa = await notifyEmployee(sb, settings, { employeeId: emp.id, phone: emp.phone, message, forceManual: manual });
+      const wa = await notifyEmployee(sb, settings, { employeeId: emp.id, phone: emp.phone, message, name: emp.full_name, forceManual: manual });
       return json({ ...wa, link });
     }
 

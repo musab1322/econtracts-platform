@@ -5,6 +5,8 @@ import { fillVariables, waMeLink } from "./utils";
 export interface WhatsAppPayload {
   phone: string; // دولي بدون +
   message: string;
+  /** اسم المستلم (لمتغيرات القوالب المعتمدة) */
+  name?: string;
   mediaUrl?: string; // رابط الصورة (أو الملف) المرسل
   pdfUrl?: string;
   imageUrl?: string;
@@ -33,7 +35,22 @@ function deepFill(value: unknown, vars: Record<string, string>): unknown {
  * يتم بناء جسم الطلب من القالب المحفوظ في الإعدادات مع استبدال المتغيرات:
  * {{phone}} {{phone_plus}} {{message}} {{caption}} {{media_url}} {{pdf_url}} {{image_url}} {{file_name}} {{token}}
  */
+/**
+ * إرسال رسالة؛ إذا فشل إرسال الملف (PDF/صورة) يُعاد الإرسال تلقائياً كرسالة نصية تحتوي رابط العقد.
+ */
 export async function sendWhatsApp(settings: AppSettings, p: WhatsAppPayload): Promise<WhatsAppResult> {
+  const first = await sendWhatsAppOnce(settings, p);
+  const hasMedia = Boolean(p.mediaUrl || p.imageUrl || p.pdfUrl);
+  if (first.ok || !hasMedia || !settings.whatsapp_endpoint) return first;
+  const fallback = await sendWhatsAppOnce(settings, { phone: p.phone, message: p.message, name: p.name });
+  return {
+    ok: fallback.ok,
+    status: fallback.status,
+    response: `تعذر إرسال الملف (${first.status}: ${first.response.slice(0, 300)})، ${fallback.ok ? "وأُرسل الرابط بدلاً منه" : "وفشل إرسال الرابط أيضاً: " + fallback.response.slice(0, 300)}`,
+  };
+}
+
+async function sendWhatsAppOnce(settings: AppSettings, p: WhatsAppPayload): Promise<WhatsAppResult> {
   if (!settings.whatsapp_endpoint) {
     return { ok: false, status: 0, response: "لم يتم ضبط رابط بوابة واتساب" };
   }
@@ -44,6 +61,7 @@ export async function sendWhatsApp(settings: AppSettings, p: WhatsAppPayload): P
     // لمتغيرات قوالب واتساب الرسمية (Meta/سند): لا تقبل أسطراً جديدة أو مسافات متتالية
     message_oneline: p.message.replace(/\s*\n+\s*/g, " — ").replace(/\s{4,}/g, "   ").slice(0, 1000),
     org: settings.org_name,
+    name: (p.name ?? "").trim() || "الموظف",
     caption: p.message,
     media_url: p.mediaUrl ?? p.imageUrl ?? p.pdfUrl ?? "",
     pdf_url: p.pdfUrl ?? "",
