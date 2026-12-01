@@ -3,15 +3,16 @@ import { getServiceSupabase } from "@/lib/supabase/server";
 import { displayPhone, maskPhone, normalizeNationalId, validateFullName } from "@/lib/utils";
 
 /**
- * التحقق التلقائي من رقم الهوية مقابل القائمة المرفوعة من الإدارة.
- * - عبر رابط التوقيع الشخصي (token): تُعاد جميع البيانات.
- * - عبر رقم الهوية: يُعاد الاسم والوظيفة، ويظهر الجوال مخفياً ويُطلب إدخاله للتحقق.
+ * البحث عن الموظف برقم الهوية (أو برابط التوقيع الشخصي) وإعادة بياناته كاملة
+ * ليتأكد منها الموظف ويعدّلها عند الحاجة قبل عرض العقد.
+ * إن كان قد وقّع عقد السنة الحالية لا تُعاد بيانات التواصل، ويُعرض له أنه وقّع مسبقاً.
  */
 export async function POST(req: Request) {
   try {
     const body = (await req.json().catch(() => ({}))) as { national_id?: string; token?: string };
     const sb = getServiceSupabase();
     const settings = await loadSettings();
+    const cc = settings.default_country_code;
 
     let query = sb.from("employees").select("id,full_name,national_id,phone,email,role_id");
     let byToken = false;
@@ -26,28 +27,38 @@ export async function POST(req: Request) {
     const { data: emp } = await query.maybeSingle();
     if (!emp) return json({ found: false });
 
-    const { data: signed } = await sb
+    const { data: signedRows } = await sb
       .from("contracts")
-      .select("id,signed_at")
+      .select("id,signed_at,contract_year,role_name")
       .eq("employee_id", emp.id)
-      .eq("contract_year", settings.contract_year)
       .eq("status", "signed")
-      .maybeSingle();
+      .order("contract_year", { ascending: false })
+      .limit(5);
+    const current = (signedRows ?? []).find((c) => c.contract_year === settings.contract_year);
+    const previous = (signedRows ?? []).find((c) => c.contract_year !== settings.contract_year);
+
+    const { data: role } = emp.role_id
+      ? await sb.from("job_roles").select("name").eq("id", emp.role_id).maybeSingle()
+      : { data: null };
 
     return json({
       found: true,
       by_token: byToken,
       employee: {
         full_name: emp.full_name,
-        national_id: byToken ? emp.national_id : undefined,
+        national_id: emp.national_id,
         role_id: emp.role_id,
-        phone: byToken ? displayPhone(emp.phone, settings.default_country_code) : undefined,
-        email: byToken ? (emp.email ?? "") : undefined,
+        role_name: role?.name ?? null,
+        // بعد التوقيع لا حاجة لإظهار بيانات التواصل كاملة
+        phone: current ? undefined : displayPhone(emp.phone, cc),
+        email: current ? undefined : (emp.email ?? ""),
         name_complete: !validateFullName(emp.full_name),
-        phone_masked: maskPhone(emp.phone, settings.default_country_code),
+        phone_masked: maskPhone(emp.phone, cc),
       },
-      already_signed: Boolean(signed),
-      signed_at: signed?.signed_at ?? null,
+      already_signed: Boolean(current),
+      signed_at: current?.signed_at ?? null,
+      signed_role: current?.role_name ?? null,
+      last_signed_year: previous?.contract_year ?? null,
     });
   } catch (e) {
     return errorJson(e instanceof Error ? e.message : "خطأ في الخادم", 500);

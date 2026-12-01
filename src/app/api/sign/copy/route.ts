@@ -1,0 +1,49 @@
+import { errorJson, isUuid, json, loadSettings } from "@/lib/server-data";
+import { getServiceSupabase } from "@/lib/supabase/server";
+import { BUCKET_SIGNED } from "@/lib/types";
+import { normalizeNationalId, normalizePhone } from "@/lib/utils";
+
+/**
+ * تنزيل نسخة العقد الموقّع للسنة الحالية.
+ * يتطلب رقم الهوية + رقم الجوال المسجل، أو رابط التوقيع الشخصي.
+ */
+export async function POST(req: Request) {
+  try {
+    const b = (await req.json().catch(() => ({}))) as { national_id?: string; phone?: string; token?: string };
+    const sb = getServiceSupabase();
+    const settings = await loadSettings();
+
+    let q = sb.from("employees").select("id,phone");
+    const byToken = isUuid(b.token);
+    if (byToken) q = q.eq("invite_token", b.token!);
+    else {
+      const nid = normalizeNationalId(b.national_id ?? "");
+      if (!nid) return errorJson("رقم الهوية مطلوب");
+      q = q.eq("national_id", nid);
+    }
+    const { data: emp } = await q.maybeSingle();
+    if (!emp) return errorJson("لم يتم العثور على الموظف", 404);
+    if (!byToken && normalizePhone(b.phone ?? "", settings.default_country_code) !== emp.phone) {
+      return errorJson("رقم الجوال لا يطابق الرقم المسجل لدى الموارد البشرية", 403);
+    }
+
+    const { data: c } = await sb
+      .from("contracts")
+      .select("pdf_path,image_path,file_name")
+      .eq("employee_id", emp.id)
+      .eq("contract_year", settings.contract_year)
+      .eq("status", "signed")
+      .maybeSingle();
+    if (!c?.pdf_path) return errorJson("لا يوجد عقد موقّع لهذا العام", 404);
+
+    const storage = sb.storage.from(BUCKET_SIGNED);
+    const { data: pdf } = await storage.createSignedUrl(c.pdf_path, 600, { download: `${c.file_name}.pdf` });
+    const { data: img } = c.image_path
+      ? await storage.createSignedUrl(c.image_path, 600, { download: `${c.file_name}.jpg` })
+      : { data: null };
+    if (!pdf?.signedUrl) return errorJson("تعذر تجهيز رابط التنزيل", 500);
+    return json({ file_name: c.file_name, pdf_url: pdf.signedUrl, image_url: img?.signedUrl ?? null });
+  } catch (e) {
+    return errorJson(e instanceof Error ? e.message : "خطأ في الخادم", 500);
+  }
+}

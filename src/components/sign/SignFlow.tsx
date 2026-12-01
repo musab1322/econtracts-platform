@@ -10,6 +10,7 @@ import {
   FileText,
   ImageIcon,
   Loader2,
+  Pencil,
   RotateCcw,
   Send,
   ShieldCheck,
@@ -50,6 +51,7 @@ interface LookupResult {
     full_name: string;
     national_id?: string;
     role_id: string | null;
+    role_name?: string | null;
     phone?: string;
     email?: string;
     name_complete?: boolean;
@@ -57,6 +59,8 @@ interface LookupResult {
   };
   already_signed?: boolean;
   signed_at?: string | null;
+  signed_role?: string | null;
+  last_signed_year?: number | null;
 }
 
 interface DoneState {
@@ -107,6 +111,11 @@ export default function SignFlow() {
   const [formError, setFormError] = useState<string | null>(null);
   const [loadingTemplate, setLoadingTemplate] = useState(false);
   const lastLookup = useRef<string>("");
+  const [editing, setEditing] = useState(false);
+  const [copyPhone, setCopyPhone] = useState("");
+  const [copyBusy, setCopyBusy] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
+  const [copyLinks, setCopyLinks] = useState<{ pdf_url: string; image_url: string | null } | null>(null);
 
   // العقد
   const [template, setTemplate] = useState<PublicTemplate | null>(null);
@@ -121,7 +130,22 @@ export default function SignFlow() {
   const cc = config?.default_country_code ?? "966";
   const registered = Boolean(lookup?.found);
   const roleLocked = registered && Boolean(lookup?.employee?.role_id);
-  const nameLocked = registered && lookup?.employee?.name_complete !== false;
+  // بيانات الموظف المسجل تُعرض للتأكيد، ولا تُفتح للتعديل إلا عند الضغط على "تعديل"
+  const fieldsLocked = registered && !editing && lookup?.employee?.name_complete !== false;
+  const alreadySigned = Boolean(lookup?.already_signed);
+
+  const applyLookup = (r: LookupResult) => {
+    setLookup(r);
+    setEditing(false);
+    setCopyLinks(null);
+    setCopyError(null);
+    if (!r.found || !r.employee) return;
+    setFullName(r.employee.full_name);
+    setPhone(r.employee.phone ?? "");
+    setEmail(r.employee.email ?? "");
+    if (r.employee.role_id) setRoleId(r.employee.role_id);
+    setErrors({});
+  };
 
   useEffect(() => {
     api<PublicConfig>("/api/sign/config")
@@ -135,15 +159,11 @@ export default function SignFlow() {
     api<LookupResult>("/api/sign/lookup", { token })
       .then((r) => {
         if (!r.found || !r.employee) return;
-        setLookup(r);
-        setFullName(r.employee.full_name);
+        applyLookup(r);
         if (r.employee.national_id) {
           setNationalId(r.employee.national_id);
           lastLookup.current = r.employee.national_id;
         }
-        if (r.employee.phone) setPhone(r.employee.phone);
-        if (r.employee.email) setEmail(r.employee.email);
-        if (r.employee.role_id) setRoleId(r.employee.role_id);
       })
       .catch(() => undefined);
   }, [token]);
@@ -156,11 +176,7 @@ export default function SignFlow() {
       setLookingUp(true);
       try {
         const r = await api<LookupResult>("/api/sign/lookup", { national_id: nid });
-        setLookup(r);
-        if (r.found && r.employee) {
-          setFullName(r.employee.full_name);
-          if (r.employee.role_id) setRoleId(r.employee.role_id);
-        }
+        applyLookup(r);
       } catch {
         setLookup(null);
       } finally {
@@ -175,7 +191,16 @@ export default function SignFlow() {
     setNationalId(clean);
     setErrors((e) => ({ ...e, nationalId: "" }));
     if (clean !== lastLookup.current && lookup && !lookup.by_token) {
+      // تغيّر رقم الهوية: تفريغ البيانات المجلوبة للموظف السابق
+      if (lookup.found) {
+        setFullName("");
+        setPhone("");
+        setEmail("");
+        setRoleId("");
+      }
       setLookup(null);
+      setEditing(false);
+      setCopyLinks(null);
       lastLookup.current = "";
     }
     if (clean.length === 10) void doLookup(clean);
@@ -204,7 +229,7 @@ export default function SignFlow() {
       setFormError("رقم الهوية غير مسجل في قائمة الموظفين، يرجى التواصل مع الموارد البشرية.");
       return;
     }
-    if (lookup?.already_signed) return;
+    if (alreadySigned) return;
     setLoadingTemplate(true);
     try {
       const r = await api<{ role: { id: string; name: string }; template: PublicTemplate }>("/api/sign/template", {
@@ -248,6 +273,30 @@ export default function SignFlow() {
       }),
     [fullName, nationalId, phone, email, cc, roleName, config, signDate],
   );
+
+  const fetchCopy = async () => {
+    setCopyError(null);
+    if (!lookup?.by_token) {
+      const pErr = validatePhone(normalizePhone(copyPhone, cc));
+      if (pErr) {
+        setCopyError(pErr);
+        return;
+      }
+    }
+    setCopyBusy(true);
+    try {
+      const r = await api<{ pdf_url: string; image_url: string | null }>("/api/sign/copy", {
+        national_id: nationalId,
+        phone: copyPhone,
+        token,
+      });
+      setCopyLinks(r);
+    } catch (e) {
+      setCopyError((e as Error).message);
+    } finally {
+      setCopyBusy(false);
+    }
+  };
 
   const submit = async () => {
     if (!template || !agreed) return;
@@ -368,112 +417,195 @@ export default function SignFlow() {
                   ) : null}
                 </span>
               </div>
-              {registered && !lookup?.already_signed && (
-                <p className="mt-1.5 flex items-center gap-1 text-xs font-medium text-brand-700">
-                  <ShieldCheck className="size-3.5" /> مسجل لدى الموارد البشرية — تم جلب بياناتك تلقائياً
-                </p>
-              )}
             </Field>
 
-            {lookup?.already_signed && (
-              <div className="flex items-start gap-3 rounded-xl border border-brand-200 bg-brand-50 p-4 text-brand-800">
-                <CheckCircle2 className="mt-0.5 size-5 shrink-0" />
-                <div className="text-sm">
-                  <p className="font-semibold">تم توقيع عقدك لعام {config.contract_year} مسبقاً.</p>
-                  <p className="mt-1 text-brand-700/80">
-                    لطلب نسخة من العقد يرجى التواصل مع إدارة الموارد البشرية.
-                  </p>
+            {alreadySigned && lookup?.employee && (
+              <div className="rounded-xl border border-brand-200 bg-brand-50 p-4 text-brand-800">
+                <div className="flex items-start gap-3">
+                  <CheckCircle2 className="mt-0.5 size-6 shrink-0 text-brand-600" />
+                  <div className="text-sm">
+                    <p className="text-base font-bold">تم توقيع العقد</p>
+                    <p className="mt-1 leading-6">
+                      {lookup.employee.full_name}، عقدك لعام {config.contract_year}
+                      {lookup.signed_role ? ` (وظيفة ${lookup.signed_role})` : ""} موقّع مسبقاً
+                      {lookup.signed_at ? ` بتاريخ ${formatGregorian(new Date(lookup.signed_at))}` : ""}، ولا حاجة
+                      لتوقيعه مرة أخرى.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-4 border-t border-brand-200 pt-4">
+                  {copyLinks ? (
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <a href={copyLinks.pdf_url} className="btn-primary py-3">
+                        <Download className="size-5" /> تحميل العقد (PDF)
+                      </a>
+                      {copyLinks.image_url && (
+                        <a href={copyLinks.image_url} className="btn-outline py-3">
+                          <ImageIcon className="size-5" /> تحميل كصورة
+                        </a>
+                      )}
+                    </div>
+                  ) : (
+                    <>
+                      <p className="text-sm font-semibold">تحميل نسخة من عقدك الموقّع</p>
+                      {!lookup.by_token && (
+                        <>
+                          <p className="mt-1 text-xs text-brand-700/80">
+                            للتحقق، أدخل رقم الجوال المسجل ({lookup.employee.phone_masked})
+                          </p>
+                          <input
+                            className="input mt-2 bg-white tracking-wider"
+                            inputMode="tel"
+                            dir="ltr"
+                            placeholder="05XXXXXXXX"
+                            value={copyPhone}
+                            onChange={(e) => {
+                              setCopyPhone(e.target.value);
+                              setCopyError(null);
+                            }}
+                          />
+                        </>
+                      )}
+                      <button type="button" className="btn-primary mt-3 w-full py-3" onClick={fetchCopy} disabled={copyBusy}>
+                        {copyBusy ? <Loader2 className="size-5 animate-spin" /> : <Download className="size-5" />}
+                        تحميل نسختي من العقد
+                      </button>
+                      {copyError && <p className="mt-2 text-xs font-medium text-red-600">{copyError}</p>}
+                    </>
+                  )}
                 </div>
               </div>
             )}
 
-            <Field label="الاسم الثلاثي" required error={errors.fullName} hint={registered && !nameLocked ? "الاسم المسجل غير مكتمل، يرجى إكماله ثلاثياً" : undefined}>
-              <input
-                className="input"
-                autoComplete="name"
-                placeholder="مثال: أحمد محمد عبدالله العلي"
-                value={fullName}
-                readOnly={nameLocked}
-                onChange={(e) => {
-                  setFullName(e.target.value);
-                  setErrors((x) => ({ ...x, fullName: "" }));
-                }}
-              />
-            </Field>
+            {registered && !alreadySigned && (
+              <div className="flex items-start gap-3 rounded-xl border border-gold-300 bg-gold-100/60 p-4 text-gray-800">
+                <ShieldCheck className="mt-0.5 size-5 shrink-0 text-brand-600" />
+                <div className="min-w-0 flex-1 text-sm">
+                  <p className="font-semibold">تم العثور على بياناتك المسجلة لدى الموارد البشرية.</p>
+                  <p className="mt-1 leading-6 text-gray-600">
+                    {editing
+                      ? "عدّل البيانات غير الصحيحة، وسيتم حفظ التعديل في سجلك عند اعتماد العقد."
+                      : "يرجى التأكد من صحة البيانات أدناه. إن وجدت خطأ اضغط «تعديل البيانات»."}
+                  </p>
+                  {lookup?.last_signed_year && (
+                    <p className="mt-1 text-xs text-gray-500">
+                      آخر عقد وقّعته كان لعام {lookup.last_signed_year}، والمطلوب الآن توقيع عقد عام {config.contract_year}.
+                    </p>
+                  )}
+                  {!editing && (
+                    <button type="button" className="btn-outline mt-3 px-3 py-1.5 text-xs" onClick={() => setEditing(true)}>
+                      <Pencil className="size-3.5" /> تعديل البيانات
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
-            <Field
-              label="رقم الجوال"
-              required
-              error={errors.phone}
-              hint={
-                registered && !lookup?.by_token
-                  ? `أدخل رقم الجوال المسجل لدى الموارد البشرية (${lookup?.employee?.phone_masked})`
-                  : "سيتم إرسال نسخة العقد الموقّع إلى هذا الرقم عبر واتساب"
-              }
-            >
-              <input
-                className="input tracking-wider"
-                inputMode="tel"
-                autoComplete="tel"
-                dir="ltr"
-                placeholder="05XXXXXXXX"
-                value={phone}
-                disabled={Boolean(lookup?.by_token)}
-                onChange={(e) => {
-                  setPhone(e.target.value);
-                  setErrors((x) => ({ ...x, phone: "" }));
-                }}
-              />
-            </Field>
+            {!alreadySigned && (
+              <>
+                <Field
+                  label="الاسم الثلاثي"
+                  required
+                  error={errors.fullName}
+                  hint={
+                    registered && lookup?.employee?.name_complete === false
+                      ? "الاسم المسجل غير مكتمل، يرجى إكماله ثلاثياً"
+                      : undefined
+                  }
+                >
+                  <input
+                    className={cn("input", fieldsLocked && "bg-gray-50")}
+                    autoComplete="name"
+                    placeholder="مثال: أحمد محمد عبدالله العلي"
+                    value={fullName}
+                    readOnly={fieldsLocked}
+                    onChange={(e) => {
+                      setFullName(e.target.value);
+                      setErrors((x) => ({ ...x, fullName: "" }));
+                    }}
+                  />
+                </Field>
 
-            <Field label="البريد الإلكتروني" required error={errors.email}>
-              <input
-                className="input"
-                type="email"
-                inputMode="email"
-                autoComplete="email"
-                dir="ltr"
-                placeholder="name@example.com"
-                value={email}
-                onChange={(e) => {
-                  setEmail(e.target.value);
-                  setErrors((x) => ({ ...x, email: "" }));
-                }}
-              />
-            </Field>
+                <Field
+                  label="رقم الجوال"
+                  required
+                  error={errors.phone}
+                  hint="سيتم إرسال نسخة العقد الموقّع إلى هذا الرقم عبر واتساب"
+                >
+                  <input
+                    className={cn("input tracking-wider", fieldsLocked && "bg-gray-50")}
+                    inputMode="tel"
+                    autoComplete="tel"
+                    dir="ltr"
+                    placeholder="05XXXXXXXX"
+                    value={phone}
+                    readOnly={fieldsLocked}
+                    onChange={(e) => {
+                      setPhone(e.target.value);
+                      setErrors((x) => ({ ...x, phone: "" }));
+                    }}
+                  />
+                </Field>
 
-            <Field label="الوظيفة" required error={errors.roleId}>
-              <select
-                className="input"
-                value={roleId}
-                disabled={roleLocked}
-                onChange={(e) => {
-                  setRoleId(e.target.value);
-                  setErrors((x) => ({ ...x, roleId: "" }));
-                }}
-              >
-                <option value="">اختر الوظيفة…</option>
-                {config.roles.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.name}
-                  </option>
-                ))}
-              </select>
-            </Field>
+                <Field label="البريد الإلكتروني" required error={errors.email}>
+                  <input
+                    className={cn("input", fieldsLocked && "bg-gray-50")}
+                    type="email"
+                    inputMode="email"
+                    autoComplete="email"
+                    dir="ltr"
+                    placeholder="name@example.com"
+                    value={email}
+                    readOnly={fieldsLocked && Boolean(lookup?.employee?.email)}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      setErrors((x) => ({ ...x, email: "" }));
+                    }}
+                  />
+                </Field>
+
+                <Field
+                  label="الوظيفة"
+                  required
+                  error={errors.roleId}
+                  hint={roleLocked && editing ? "لتغيير الوظيفة يرجى التواصل مع الموارد البشرية" : undefined}
+                >
+                  <select
+                    className="input"
+                    value={roleId}
+                    disabled={roleLocked}
+                    onChange={(e) => {
+                      setRoleId(e.target.value);
+                      setErrors((x) => ({ ...x, roleId: "" }));
+                    }}
+                  >
+                    <option value="">اختر الوظيفة…</option>
+                    {config.roles.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              </>
+            )}
           </div>
 
           {formError && <ErrorBox message={formError} />}
 
-          <button
-            type="button"
-            className="btn-primary mt-6 w-full py-3.5 text-base"
-            onClick={goToContract}
-            disabled={loadingTemplate || lookingUp || Boolean(lookup?.already_signed)}
-          >
-            {loadingTemplate ? <Loader2 className="size-5 animate-spin" /> : <FileText className="size-5" />}
-            عرض العقد
-            <ChevronLeft className="size-5" />
-          </button>
+          {!alreadySigned && (
+            <button
+              type="button"
+              className="btn-primary mt-6 w-full py-3.5 text-base"
+              onClick={goToContract}
+              disabled={loadingTemplate || lookingUp}
+            >
+              {loadingTemplate ? <Loader2 className="size-5 animate-spin" /> : <FileText className="size-5" />}
+              {registered ? "البيانات صحيحة، عرض العقد" : "عرض العقد"}
+              <ChevronLeft className="size-5" />
+            </button>
+          )}
         </section>
       )}
 

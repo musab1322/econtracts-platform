@@ -57,10 +57,15 @@ export async function POST(req: Request) {
 
     let roleId: string | undefined = undefined;
     if (emp) {
-      const tokenOk = isUuid(b.token) && b.token === emp.invite_token;
-      if (!tokenOk && emp.phone !== phone) {
-        return errorJson("رقم الجوال لا يطابق الرقم المسجل لدى الموارد البشرية لهذه الهوية", 403);
-      }
+      const { data: already } = await sb
+        .from("contracts")
+        .select("id")
+        .eq("employee_id", emp.id)
+        .eq("contract_year", settings.contract_year)
+        .eq("status", "signed")
+        .maybeSingle();
+      if (already) return errorJson("تم توقيع عقدك لهذا العام مسبقاً", 409, { already_signed: true });
+      // الموظف المسجل يؤكد بياناته المعروضة أو يعدّلها، والتعديلات تُحفظ في سجله
       roleId = emp.role_id ?? (isUuid(b.role_id) ? b.role_id : undefined);
     } else {
       if (!settings.allow_unregistered) {
@@ -97,26 +102,17 @@ export async function POST(req: Request) {
       if (error || !created) return errorJson("تعذر تسجيل بيانات الموظف: " + (error?.message ?? ""), 500);
       emp = created;
     } else {
-      // تحديث البريد (والاسم إن كان المسجّل غير ثلاثي) والوظيفة إن لم تكن محددة
-      const patch: Record<string, string> = { email };
-      if (validateFullName(emp.full_name)) {
-        patch.full_name = fullName;
-        emp.full_name = fullName;
-      }
+      // حفظ ما عدّله الموظف من بياناته (الاسم، الجوال، البريد) والوظيفة إن لم تكن محددة
+      const patch: Record<string, string> = { email, phone, full_name: fullName };
       if (!emp.role_id) patch.role_id = role.id;
-      await sb.from("employees").update(patch).eq("id", emp.id);
+      const { error: upErr } = await sb.from("employees").update(patch).eq("id", emp.id);
+      if (upErr) return errorJson("تعذر تحديث بيانات الموظف: " + upErr.message, 500);
+      emp.full_name = fullName;
+      emp.phone = phone;
     }
     const employee = emp!;
 
     const year = settings.contract_year;
-    const { data: already } = await sb
-      .from("contracts")
-      .select("id")
-      .eq("employee_id", employee.id)
-      .eq("contract_year", year)
-      .eq("status", "signed")
-      .maybeSingle();
-    if (already) return errorJson("تم توقيع عقدك لهذا العام مسبقاً", 409, { already_signed: true });
 
     // حذف أي محاولات سابقة غير مكتملة
     await sb
@@ -126,8 +122,7 @@ export async function POST(req: Request) {
       .eq("contract_year", year)
       .eq("status", "pending_upload");
 
-    // اسم الملف المعتمد يستخدم الاسم المسجّل لدى الإدارة إن وجد
-    const nameForFile = employee.full_name || fullName;
+    const nameForFile = fullName;
     const fileName = contractFileName(nameForFile, year);
     const secret = newSecret();
 
