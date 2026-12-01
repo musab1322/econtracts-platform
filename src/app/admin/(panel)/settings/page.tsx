@@ -299,7 +299,7 @@ export default function SettingsPage() {
             <input
               className="input"
               dir="ltr"
-              placeholder="https://contracts.example.org"
+              placeholder="https://mithaq.q-h.sa"
               value={s.public_base_url ?? ""}
               onChange={(e) => set("public_base_url", e.target.value)}
             />
