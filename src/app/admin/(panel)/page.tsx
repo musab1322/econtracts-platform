@@ -99,7 +99,7 @@ export default function DashboardPage() {
       if (roleFilter !== "all" && (r.role_id ?? "none") !== roleFilter) return false;
       if (status === "signed" && !r.is_signed) return false;
       if (status === "pending" && r.is_signed) return false;
-      if (term && !r.full_name.includes(term) && !r.national_id.includes(term) && !r.phone.includes(term)) return false;
+      if (term && !r.full_name.includes(term) && !r.national_id.includes(term) && !r.phone.includes(term) && !(r.email ?? "").includes(term.toLowerCase())) return false;
       return true;
     });
   }, [rows, q, roleFilter, status]);
@@ -150,6 +150,7 @@ export default function DashboardPage() {
       الاسم: r.full_name,
       "رقم الهوية": r.national_id,
       "رقم الجوال": displayPhone(r.phone, cc),
+      "البريد الإلكتروني": r.email ?? "",
       الوظيفة: r.role_name ?? "",
       الحالة: r.is_signed ? "تم التوقيع" : "بانتظار التوقيع",
       "تاريخ التوقيع": r.signed_at ? formatDateTime(r.signed_at) : "",
@@ -226,7 +227,7 @@ export default function DashboardPage() {
         <div className="grid gap-2 sm:grid-cols-[1fr_auto_auto]">
           <div className="relative">
             <Search className="pointer-events-none absolute right-3 top-1/2 size-4 -translate-y-1/2 text-gray-400" />
-            <input className="input pr-9" placeholder="بحث بالاسم أو رقم الهوية أو الجوال" value={q} onChange={(e) => setQ(e.target.value)} />
+            <input className="input pr-9" placeholder="بحث بالاسم أو الهوية أو الجوال أو البريد" value={q} onChange={(e) => setQ(e.target.value)} />
           </div>
           <select className="input sm:w-44" value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
             <option value="all">كل الوظائف</option>

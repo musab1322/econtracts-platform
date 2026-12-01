@@ -23,6 +23,7 @@ export interface EmployeeInfo {
   name: string;
   nationalId: string;
   phone: string;
+  email?: string;
   role: string;
   date: string;
 }
@@ -112,9 +113,14 @@ function signatureHtml(sig: string | null | undefined, height = 90): string {
 export function buildContractHtml(input: RenderInput): string {
   const { template, vars, employee, signatureDataUrl } = input;
   let body = sanitizeHtml(fillVariables(template.body_html, vars, true));
-  const inlineSignature = SIGNATURE_TOKEN.test(body);
+  const free = template.signature_placement === "free";
+  const size = Math.min(200, Math.max(40, template.signature_size || 90));
+  const inlineSignature = !free && SIGNATURE_TOKEN.test(body);
   SIGNATURE_TOKEN.lastIndex = 0;
-  if (inlineSignature) body = body.replace(SIGNATURE_TOKEN, signatureHtml(signatureDataUrl, 80));
+  if (free) body = body.replace(SIGNATURE_TOKEN, "");
+  else if (inlineSignature) body = body.replace(SIGNATURE_TOKEN, signatureHtml(signatureDataUrl, size));
+  // في الوضع الحر يُرسم التوقيع لاحقاً على الصفحة الأخيرة في الموضع المحدد
+  const hideSigInBlock = inlineSignature || free;
 
   let block = "";
   if (template.show_employee_block) {
@@ -127,21 +133,22 @@ export function buildContractHtml(input: RenderInput): string {
           ${row("الاسم", employee.name)}
           ${row("رقم الهوية / الإقامة", employee.nationalId)}
           ${row("رقم الجوال", employee.phone)}
+          ${employee.email ? row("البريد الإلكتروني", employee.email) : ""}
           ${row("الوظيفة", employee.role)}
           ${row("تاريخ التوقيع", employee.date)}
           ${
-            inlineSignature
+            hideSigInBlock
               ? ""
-              : `<tr><th style="text-align:right;background:#f3f6f5;border:1px solid #cfd8d5;padding:6px 10px;font-weight:600;color:#14453d">التوقيع</th><td style="border:1px solid #cfd8d5;padding:6px 10px">${signatureHtml(signatureDataUrl, 90)}</td></tr>`
+              : `<tr><th style="text-align:right;background:#f3f6f5;border:1px solid #cfd8d5;padding:6px 10px;font-weight:600;color:#14453d">التوقيع</th><td style="border:1px solid #cfd8d5;padding:6px 10px">${signatureHtml(signatureDataUrl, size)}</td></tr>`
           }
         </table>
       </div>`;
-  } else if (!inlineSignature) {
+  } else if (!hideSigInBlock) {
     block = `
       <div style="margin-top:28px;display:flex;justify-content:flex-start">
         <div style="text-align:center;min-width:240px">
           <div style="font-weight:600;margin-bottom:4px">الطرف الثاني: ${escapeHtml(employee.name)}</div>
-          ${signatureHtml(signatureDataUrl, 90)}
+          ${signatureHtml(signatureDataUrl, size)}
         </div>
       </div>`;
   }
@@ -293,6 +300,8 @@ async function renderEditor(input: RenderInput, scale: number): Promise<Rendered
   }
   if (!slices.length) slices.push([0, Math.min(avail, content.height)]);
 
+  const free = template.signature_placement === "free";
+  const sig = free && input.signatureDataUrl ? await loadImage(input.signatureDataUrl) : null;
   const pages: RenderedPage[] = slices.map(([y0, y1], i) => {
     const page = newCanvas(pageW, pageH);
     const ctx = page.getContext("2d")!;
@@ -300,6 +309,8 @@ async function renderEditor(input: RenderInput, scale: number): Promise<Rendered
     ctx.fillRect(0, 0, pageW, pageH);
     if (bg) ctx.drawImage(bg, 0, 0, pageW, pageH);
     ctx.drawImage(content, 0, y0, content.width, y1 - y0, left, top, content.width, y1 - y0);
+    if (free && i === slices.length - 1)
+      drawSignatureBox(ctx, pageW, pageH, pxPerMm, template, input.employee, sig, !template.show_employee_block);
     if (slices.length > 1) drawFooter(ctx, `صفحة ${i + 1} من ${slices.length}`, pageW, pageH - Math.max(6, m.bottom / 2) * pxPerMm, pxPerMm);
     return { canvas: page, widthMm: A4_W_MM, heightMm: A4_H_MM };
   });
@@ -316,6 +327,67 @@ function fitText(ctx: CanvasRenderingContext2D, text: string, maxW: number, base
   while (ctx.measureText(text).width > maxW && size > 6) {
     size -= 1;
     ctx.font = `600 ${size}px ${FONT_STACK}`;
+  }
+}
+
+/** يرسم التوقيع (وبيانات الموظف اختيارياً) داخل المربع المحدد بالنسبة المئوية على الصفحة */
+function drawSignatureBox(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  pxPerMm: number,
+  template: PublicTemplate,
+  employee: EmployeeInfo,
+  sig: HTMLImageElement | null,
+  withInfo: boolean,
+) {
+  const b = template.signature_box;
+  const bx = (b.x / 100) * w;
+  const by = (b.y / 100) * h;
+  const bw = (b.w / 100) * w;
+  const bh = (b.h / 100) * h;
+  const pad = bh * 0.06;
+  let sigTop = by;
+  if (withInfo) {
+    const lines = [
+      `الاسم: ${employee.name}`,
+      `الهوية: ${employee.nationalId}   الجوال: ${employee.phone}`,
+      ...(employee.email ? [`البريد: ${employee.email}`] : []),
+      `الوظيفة: ${employee.role}   التاريخ: ${employee.date}`,
+    ];
+    const lineH = Math.min((bh * 0.5) / lines.length, 6 * pxPerMm);
+    ctx.save();
+    ctx.direction = "rtl";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "top";
+    ctx.fillStyle = "#111827";
+    lines.forEach((t, k) => {
+      fitText(ctx, t, bw - pad * 2, Math.round(lineH * 0.8));
+      ctx.fillText(t, bx + bw - pad, by + pad + k * lineH);
+    });
+    ctx.restore();
+    sigTop = by + pad + lines.length * lineH;
+  }
+  const sigH = by + bh - sigTop - pad;
+  const sigW = bw - pad * 2;
+  if (sig) {
+    const r = Math.min(sigW / sig.naturalWidth, sigH / sig.naturalHeight);
+    const dw = sig.naturalWidth * r;
+    const dh = sig.naturalHeight * r;
+    ctx.drawImage(sig, bx + bw - pad - dw, sigTop + (sigH - dh) / 2, dw, dh);
+  } else {
+    ctx.save();
+    ctx.setLineDash([6, 5]);
+    ctx.strokeStyle = "#9aa5b1";
+    ctx.lineWidth = Math.max(1, pxPerMm * 0.3);
+    ctx.strokeRect(bx + pad, sigTop, sigW, Math.max(sigH, 10));
+    ctx.fillStyle = "#9aa5b1";
+    ctx.direction = "rtl";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = `${Math.round(4 * pxPerMm)}px ${FONT_STACK}`;
+    ctx.fillText("مكان التوقيع", bx + bw / 2, sigTop + sigH / 2);
+    ctx.restore();
   }
 }
 
@@ -336,55 +408,7 @@ async function renderPdfPages(input: RenderInput, scale: number): Promise<Render
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(img, 0, 0, w, h);
 
-    if (i === imgs.length - 1) {
-      const b = template.signature_box;
-      const bx = (b.x / 100) * w;
-      const by = (b.y / 100) * h;
-      const bw = (b.w / 100) * w;
-      const bh = (b.h / 100) * h;
-      const pad = bh * 0.06;
-      let sigTop = by;
-      if (template.show_employee_block) {
-        const lines = [
-          `الاسم: ${employee.name}`,
-          `الهوية: ${employee.nationalId}   الجوال: ${employee.phone}`,
-          `الوظيفة: ${employee.role}   التاريخ: ${employee.date}`,
-        ];
-        const lineH = Math.min(bh * 0.14, 6 * pxPerMm);
-        ctx.save();
-        ctx.direction = "rtl";
-        ctx.textAlign = "right";
-        ctx.textBaseline = "top";
-        ctx.fillStyle = "#111827";
-        lines.forEach((t, k) => {
-          fitText(ctx, t, bw - pad * 2, Math.round(lineH * 0.8));
-          ctx.fillText(t, bx + bw - pad, by + pad + k * lineH);
-        });
-        ctx.restore();
-        sigTop = by + pad + lines.length * lineH;
-      }
-      const sigH = by + bh - sigTop - pad;
-      const sigW = bw - pad * 2;
-      if (sig) {
-        const r = Math.min(sigW / sig.naturalWidth, sigH / sig.naturalHeight);
-        const dw = sig.naturalWidth * r;
-        const dh = sig.naturalHeight * r;
-        ctx.drawImage(sig, bx + bw - pad - dw, sigTop + (sigH - dh) / 2, dw, dh);
-      } else {
-        ctx.save();
-        ctx.setLineDash([6, 5]);
-        ctx.strokeStyle = "#9aa5b1";
-        ctx.lineWidth = Math.max(1, pxPerMm * 0.3);
-        ctx.strokeRect(bx + pad, sigTop, sigW, Math.max(sigH, 10));
-        ctx.fillStyle = "#9aa5b1";
-        ctx.direction = "rtl";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.font = `${Math.round(4 * pxPerMm)}px ${FONT_STACK}`;
-        ctx.fillText("مكان التوقيع", bx + bw / 2, sigTop + sigH / 2);
-        ctx.restore();
-      }
-    }
+    if (i === imgs.length - 1) drawSignatureBox(ctx, w, h, pxPerMm, template, employee, sig, template.show_employee_block);
     return { canvas: page, widthMm: A4_W_MM, heightMm: (A4_W_MM * h) / w };
   });
 }

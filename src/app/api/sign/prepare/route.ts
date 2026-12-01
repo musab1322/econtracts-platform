@@ -3,9 +3,12 @@ import { getServiceSupabase } from "@/lib/supabase/server";
 import { BUCKET_SIGNED } from "@/lib/types";
 import {
   contractFileName,
+  normalizeEmail,
   normalizeName,
   normalizeNationalId,
   normalizePhone,
+  validateEmail,
+  validateFullName,
   validateNationalId,
   validatePhone,
 } from "@/lib/utils";
@@ -14,6 +17,7 @@ interface PrepareBody {
   full_name?: string;
   national_id?: string;
   phone?: string;
+  email?: string;
   role_id?: string;
   token?: string;
   template_version?: string;
@@ -33,12 +37,16 @@ export async function POST(req: Request) {
     const nationalId = normalizeNationalId(b.national_id ?? "");
     const phone = normalizePhone(b.phone ?? "", cc);
     const fullName = normalizeName(b.full_name ?? "");
+    const email = normalizeEmail(b.email ?? "");
 
     const idErr = validateNationalId(nationalId, settings.strict_id_validation);
     if (idErr) return errorJson(idErr);
     const phoneErr = validatePhone(phone);
     if (phoneErr) return errorJson(phoneErr);
-    if (fullName.split(" ").length < 2) return errorJson("يرجى إدخال الاسم الكامل");
+    const nameErr = validateFullName(fullName);
+    if (nameErr) return errorJson(nameErr);
+    const emailErr = validateEmail(email);
+    if (emailErr) return errorJson(emailErr);
 
     // --- الموظف ---
     let { data: emp } = await sb
@@ -83,13 +91,20 @@ export async function POST(req: Request) {
     if (!emp) {
       const { data: created, error } = await sb
         .from("employees")
-        .insert({ full_name: fullName, national_id: nationalId, phone, role_id: role.id, source: "self" })
+        .insert({ full_name: fullName, national_id: nationalId, phone, email, role_id: role.id, source: "self" })
         .select("id,full_name,national_id,phone,role_id,invite_token")
         .single();
       if (error || !created) return errorJson("تعذر تسجيل بيانات الموظف: " + (error?.message ?? ""), 500);
       emp = created;
-    } else if (!emp.role_id) {
-      await sb.from("employees").update({ role_id: role.id }).eq("id", emp.id);
+    } else {
+      // تحديث البريد (والاسم إن كان المسجّل غير ثلاثي) والوظيفة إن لم تكن محددة
+      const patch: Record<string, string> = { email };
+      if (validateFullName(emp.full_name)) {
+        patch.full_name = fullName;
+        emp.full_name = fullName;
+      }
+      if (!emp.role_id) patch.role_id = role.id;
+      await sb.from("employees").update(patch).eq("id", emp.id);
     }
     const employee = emp!;
 
@@ -127,6 +142,7 @@ export async function POST(req: Request) {
         full_name: nameForFile,
         national_id: nationalId,
         phone,
+        email,
         role_name: role.name,
         folder_name: role.folder_name,
         file_name: fileName,

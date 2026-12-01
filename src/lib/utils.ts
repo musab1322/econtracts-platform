@@ -11,6 +11,25 @@ export function onlyDigits(input: string): string {
   return toLatinDigits(input ?? "").replace(/\D/g, "");
 }
 
+/** الاسم الثلاثي: ثلاثة مقاطع على الأقل، كل مقطع حرفان فأكثر */
+export function validateFullName(name: string): string | null {
+  const n = normalizeName(name);
+  if (!n) return "الاسم الكامل مطلوب";
+  const parts = n.split(" ").filter(Boolean);
+  if (parts.length < 3 || parts.some((p) => p.length < 2)) return "يرجى إدخال الاسم الثلاثي (الاسم، اسم الأب، العائلة)";
+  return null;
+}
+
+export function normalizeEmail(input: string): string {
+  return toLatinDigits(input ?? "").trim().toLowerCase();
+}
+
+export function validateEmail(email: string): string | null {
+  if (!email) return "البريد الإلكتروني مطلوب";
+  if (!/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(email)) return "البريد الإلكتروني غير صحيح";
+  return null;
+}
+
 /** تنظيف رقم الهوية */
 export function normalizeNationalId(input: string): string {
   return onlyDigits(input);
@@ -112,6 +131,7 @@ export const CONTRACT_VARIABLES = [
   { key: "الاسم", label: "اسم الموظف" },
   { key: "الهوية", label: "رقم الهوية" },
   { key: "الجوال", label: "رقم الجوال" },
+  { key: "البريد", label: "البريد الإلكتروني" },
   { key: "الوظيفة", label: "الوظيفة" },
   { key: "التاريخ", label: "التاريخ الميلادي" },
   { key: "التاريخ_الهجري", label: "التاريخ الهجري" },
@@ -170,6 +190,7 @@ export function buildContractVars(p: {
   name: string;
   nationalId: string;
   phone: string;
+  email?: string;
   role: string;
   year: number | string;
   orgName: string;
@@ -181,6 +202,7 @@ export function buildContractVars(p: {
     الاسم: p.name,
     الهوية: p.nationalId,
     الجوال: displayPhone(p.phone, p.countryCode),
+    البريد: p.email ?? "",
     الوظيفة: p.role,
     التاريخ: formatGregorian(date),
     التاريخ_الهجري: formatHijri(date),

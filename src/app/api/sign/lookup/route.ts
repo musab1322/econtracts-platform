@@ -1,6 +1,6 @@
 import { errorJson, isUuid, json, loadSettings } from "@/lib/server-data";
 import { getServiceSupabase } from "@/lib/supabase/server";
-import { displayPhone, maskPhone, normalizeNationalId } from "@/lib/utils";
+import { displayPhone, maskPhone, normalizeNationalId, validateFullName } from "@/lib/utils";
 
 /**
  * التحقق التلقائي من رقم الهوية مقابل القائمة المرفوعة من الإدارة.
@@ -13,7 +13,7 @@ export async function POST(req: Request) {
     const sb = getServiceSupabase();
     const settings = await loadSettings();
 
-    let query = sb.from("employees").select("id,full_name,national_id,phone,role_id");
+    let query = sb.from("employees").select("id,full_name,national_id,phone,email,role_id");
     let byToken = false;
     if (body.token && isUuid(body.token)) {
       query = query.eq("invite_token", body.token);
@@ -42,6 +42,8 @@ export async function POST(req: Request) {
         national_id: byToken ? emp.national_id : undefined,
         role_id: emp.role_id,
         phone: byToken ? displayPhone(emp.phone, settings.default_country_code) : undefined,
+        email: byToken ? (emp.email ?? "") : undefined,
+        name_complete: !validateFullName(emp.full_name),
         phone_masked: maskPhone(emp.phone, settings.default_country_code),
       },
       already_signed: Boolean(signed),

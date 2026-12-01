@@ -36,9 +36,10 @@ interface LocalPdf {
 }
 
 const SAMPLE = {
-  name: "أحمد محمد العلي",
+  name: "أحمد محمد عبدالله العلي",
   nationalId: "1012345672",
   phone: "966501234567",
+  email: "ahmad@example.com",
 };
 
 export default function TemplateEditor() {
@@ -160,6 +161,8 @@ export default function TemplateEditor() {
         font_size: tpl.font_size,
         signature_box: tpl.signature_box,
         show_employee_block: tpl.show_employee_block,
+        signature_placement: tpl.signature_placement,
+        signature_size: tpl.signature_size,
       };
       if (bgLocal) {
         setSaving("جارٍ رفع الكليشة…");
@@ -232,6 +235,7 @@ export default function TemplateEditor() {
 
   // معاينة مؤجلة لتخفيف الحمل أثناء الكتابة
   const [previewTpl, setPreviewTpl] = useState<PublicTemplate | null>(null);
+  const [previewPages, setPreviewPages] = useState<string[]>([]);
   const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     if (!tpl) return;
@@ -246,6 +250,8 @@ export default function TemplateEditor() {
         font_size: tpl.font_size,
         signature_box: tpl.signature_box,
         show_employee_block: tpl.show_employee_block,
+        signature_placement: tpl.signature_placement ?? "table",
+        signature_size: tpl.signature_size ?? 90,
         background_url: bgUrl,
         page_urls: pageUrls,
         version: tpl.updated_at,
@@ -265,7 +271,7 @@ export default function TemplateEditor() {
     [role, settings],
   );
   const employee = useMemo(
-    () => ({ name: SAMPLE.name, nationalId: SAMPLE.nationalId, phone: "0501234567", role: role?.name ?? "", date: vars["التاريخ"] }),
+    () => ({ name: SAMPLE.name, nationalId: SAMPLE.nationalId, phone: "0501234567", email: SAMPLE.email, role: role?.name ?? "", date: vars["التاريخ"] }),
     [role, vars],
   );
 
@@ -390,9 +396,61 @@ export default function TemplateEditor() {
                 checked={tpl.show_employee_block}
                 onChange={(e) => update("show_employee_block", e.target.checked)}
               />
-              {tpl.mode === "pdf" ? "طباعة بيانات الموظف (الاسم، الهوية، الجوال، التاريخ) مع التوقيع" : "إضافة جدول بيانات الموظف والتوقيع أسفل العقد"}
+              {tpl.mode === "pdf" ? "طباعة بيانات الموظف (الاسم، الهوية، الجوال، البريد، التاريخ) مع التوقيع" : "إضافة جدول بيانات الموظف أسفل العقد"}
             </label>
           </div>
+
+          {tpl.mode === "editor" && (
+            <div className="card space-y-4 p-4">
+              <div>
+                <h3 className="font-bold text-gray-900">موضع التوقيع</h3>
+                <p className="text-xs text-gray-500">حدد أين يظهر توقيع الموظف في العقد.</p>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {(
+                  [
+                    ["table", "ضمن بيانات الموظف", "أسفل العقد في جدول البيانات، أو مكان {{التوقيع}} إن وُضع في النص"],
+                    ["free", "موضع حر على الصفحة", "اسحب مربع التوقيع إلى أي مكان في الصفحة الأخيرة"],
+                  ] as const
+                ).map(([k, t, d]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => update("signature_placement", k)}
+                    className={cn(
+                      "rounded-xl p-3 text-right transition",
+                      (tpl.signature_placement ?? "table") === k ? "bg-brand-50 ring-2 ring-brand-500" : "border border-gray-200 hover:bg-gray-50",
+                    )}
+                  >
+                    <span className="block text-sm font-bold text-gray-900">{t}</span>
+                    <span className="block text-xs text-gray-500">{d}</span>
+                  </button>
+                ))}
+              </div>
+              {(tpl.signature_placement ?? "table") === "table" ? (
+                <label className="block text-xs text-gray-500">
+                  حجم التوقيع: <b className="text-gray-800">{tpl.signature_size ?? 90}px</b>
+                  <input
+                    type="range"
+                    min={40}
+                    max={200}
+                    step={5}
+                    value={tpl.signature_size ?? 90}
+                    onChange={(e) => update("signature_size", Number(e.target.value))}
+                    className="mt-1 w-full accent-brand-600"
+                  />
+                </label>
+              ) : previewPages.length ? (
+                <SignatureBoxEditor
+                  pageUrl={previewPages[previewPages.length - 1]}
+                  box={tpl.signature_box}
+                  onChange={(b) => update("signature_box", b)}
+                />
+              ) : (
+                <p className="text-xs text-gray-500">جارٍ تجهيز معاينة الصفحة الأخيرة…</p>
+              )}
+            </div>
+          )}
 
           {tpl.mode === "editor" && (
             <div className="card space-y-4 p-4">
@@ -465,7 +523,7 @@ export default function TemplateEditor() {
               <Eye className="size-4 text-brand-600" /> معاينة ببيانات تجريبية
             </div>
             {previewTpl && (tpl.mode === "editor" || pageUrls.length > 0) ? (
-              <ContractPreview template={previewTpl} vars={vars} employee={employee} allowTextMode={false} />
+              <ContractPreview template={previewTpl} vars={vars} employee={employee} allowTextMode={false} onRendered={setPreviewPages} />
             ) : (
               <p className="p-8 text-center text-sm text-gray-500">ارفع ملف العقد لعرض المعاينة</p>
             )}

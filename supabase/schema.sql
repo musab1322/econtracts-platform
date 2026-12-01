@@ -59,6 +59,8 @@ create table if not exists public.contract_templates (
   pdf_page_paths      text[] not null default '{}',  -- صور صفحات ملف PDF (للعرض)
   signature_box       jsonb not null default '{"x":6,"y":80,"w":40,"h":14}'::jsonb, -- موضع التوقيع بالنسبة المئوية على آخر صفحة (قوالب PDF)
   show_employee_block boolean not null default true, -- إظهار جدول بيانات الموظف أسفل العقد
+  signature_placement text not null default 'table' check (signature_placement in ('table', 'free')), -- table: في جدول البيانات، free: موضع حر (signature_box)
+  signature_size      int  not null default 90,       -- ارتفاع التوقيع بالبكسل (وضع الجدول)
   updated_at          timestamptz not null default now(),
   updated_by          uuid references auth.users(id) on delete set null
 );
@@ -71,6 +73,7 @@ create table if not exists public.employees (
   full_name        text not null,
   national_id      text not null unique,
   phone            text not null,                  -- بصيغة دولية بدون + (مثال 9665XXXXXXXX)
+  email            text,
   role_id          uuid references public.job_roles(id) on delete set null,
   invite_token     uuid not null unique default gen_random_uuid(), -- رابط التوقيع الشخصي
   source           text not null default 'import' check (source in ('import', 'manual', 'self')),
@@ -97,6 +100,7 @@ create table if not exists public.contracts (
   full_name          text not null,
   national_id        text not null,
   phone              text not null,
+  email              text,
   role_name          text not null,
   folder_name        text not null,               -- مجلد التصنيف: المعلمين
   file_name          text not null,               -- اسم الملف: أحمد محمد العلي - 2026
@@ -187,7 +191,8 @@ select
   c.image_path,
   c.file_name,
   c.whatsapp_status,
-  (c.id is not null) as is_signed
+  (c.id is not null) as is_signed,
+  e.email
 from public.employees e
 left join public.job_roles r on r.id = e.role_id
 left join public.app_settings s on s.id = 1
@@ -300,7 +305,7 @@ select r.id,
        '<h2 style="text-align:center">عقد عمل</h2>'
     || '<p>إنه في يوم {{التاريخ}} تم الاتفاق بين كل من:</p>'
     || '<p><b>الطرف الأول:</b> {{الجهة}}.</p>'
-    || '<p><b>الطرف الثاني:</b> {{الاسم}}، رقم الهوية/الإقامة: {{الهوية}}، رقم الجوال: {{الجوال}}.</p>'
+    || '<p><b>الطرف الثاني:</b> {{الاسم}}، رقم الهوية/الإقامة: {{الهوية}}، رقم الجوال: {{الجوال}}، البريد الإلكتروني: {{البريد}}.</p>'
     || '<p>على أن يعمل الطرف الثاني لدى الطرف الأول بوظيفة <b>{{الوظيفة}}</b> وفق البنود التالية:</p>'
     || '<ol><li>مدة العقد سنة واحدة تبدأ من تاريخ التوقيع.</li>'
     || '<li>يلتزم الطرف الثاني بأداء المهام المسندة إليه بأمانة وإخلاص.</li>'

@@ -25,6 +25,8 @@ export interface ContractTemplate {
   pdf_page_paths: string[];
   signature_box: SignatureBox;
   show_employee_block: boolean;
+  signature_placement: "table" | "free";
+  signature_size: number;
   updated_at: string;
 }
 
@@ -55,6 +57,7 @@ export interface EmployeeStatusRow {
   full_name: string;
   national_id: string;
   phone: string;
+  email: string | null;
   role_id: string | null;
   role_name: string | null;
   folder_name: string | null;
@@ -100,6 +103,8 @@ export interface PublicTemplate {
   font_size: number;
   signature_box: SignatureBox;
   show_employee_block: boolean;
+  signature_placement: "table" | "free";
+  signature_size: number;
   background_url: string | null;
   page_urls: string[];
   version: string;

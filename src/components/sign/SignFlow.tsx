@@ -14,7 +14,7 @@ import {
   Send,
   ShieldCheck,
 } from "lucide-react";
-import SignaturePad, { type SignaturePadHandle } from "@/components/SignaturePad";
+import SignatureInput from "@/components/SignatureInput";
 import ContractPreview from "@/components/ContractPreview";
 import { getBrowserSupabase } from "@/lib/supabase/client";
 import {
@@ -31,9 +31,12 @@ import {
   cn,
   displayPhone,
   formatGregorian,
+  normalizeEmail,
   normalizeName,
   normalizeNationalId,
   normalizePhone,
+  validateEmail,
+  validateFullName,
   validateNationalId,
   validatePhone,
 } from "@/lib/utils";
@@ -48,6 +51,8 @@ interface LookupResult {
     national_id?: string;
     role_id: string | null;
     phone?: string;
+    email?: string;
+    name_complete?: boolean;
     phone_masked: string;
   };
   already_signed?: boolean;
@@ -94,6 +99,7 @@ export default function SignFlow() {
   const [nationalId, setNationalId] = useState("");
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
   const [roleId, setRoleId] = useState("");
   const [lookup, setLookup] = useState<LookupResult | null>(null);
   const [lookingUp, setLookingUp] = useState(false);
@@ -106,8 +112,7 @@ export default function SignFlow() {
   const [template, setTemplate] = useState<PublicTemplate | null>(null);
   const [roleName, setRoleName] = useState("");
   const [agreed, setAgreed] = useState(false);
-  const [hasSig, setHasSig] = useState(false);
-  const padRef = useRef<SignaturePadHandle>(null);
+  const [sigDataUrl, setSigDataUrl] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [done, setDone] = useState<DoneState | null>(null);
@@ -116,6 +121,7 @@ export default function SignFlow() {
   const cc = config?.default_country_code ?? "966";
   const registered = Boolean(lookup?.found);
   const roleLocked = registered && Boolean(lookup?.employee?.role_id);
+  const nameLocked = registered && lookup?.employee?.name_complete !== false;
 
   useEffect(() => {
     api<PublicConfig>("/api/sign/config")
@@ -136,6 +142,7 @@ export default function SignFlow() {
           lastLookup.current = r.employee.national_id;
         }
         if (r.employee.phone) setPhone(r.employee.phone);
+        if (r.employee.email) setEmail(r.employee.email);
         if (r.employee.role_id) setRoleId(r.employee.role_id);
       })
       .catch(() => undefined);
@@ -179,9 +186,12 @@ export default function SignFlow() {
     const e: Record<string, string> = {};
     const idErr = validateNationalId(nationalId, config.strict_id_validation);
     if (idErr) e.nationalId = idErr;
-    if (normalizeName(fullName).split(" ").length < 2) e.fullName = "يرجى إدخال الاسم الكامل (الاسم الأول واسم العائلة على الأقل)";
+    const nErr = validateFullName(fullName);
+    if (nErr) e.fullName = nErr;
     const pErr = validatePhone(normalizePhone(phone, cc));
     if (pErr) e.phone = pErr;
+    const mErr = validateEmail(normalizeEmail(email));
+    if (mErr) e.email = mErr;
     if (!roleId) e.roleId = "يرجى اختيار الوظيفة";
     setErrors(e);
     return Object.keys(e).length === 0;
@@ -216,10 +226,11 @@ export default function SignFlow() {
       name: normalizeName(fullName),
       nationalId,
       phone: displayPhone(normalizePhone(phone, cc), cc),
+      email: normalizeEmail(email),
       role: roleName,
       date: formatGregorian(signDate),
     }),
-    [fullName, nationalId, phone, cc, roleName, signDate],
+    [fullName, nationalId, phone, email, cc, roleName, signDate],
   );
 
   const vars = useMemo(
@@ -228,20 +239,21 @@ export default function SignFlow() {
         name: normalizeName(fullName),
         nationalId,
         phone: normalizePhone(phone, cc),
+        email: normalizeEmail(email),
         role: roleName,
         year: config?.contract_year ?? new Date().getFullYear(),
         orgName: config?.org_name ?? "",
         countryCode: cc,
         date: signDate,
       }),
-    [fullName, nationalId, phone, cc, roleName, config, signDate],
+    [fullName, nationalId, phone, email, cc, roleName, config, signDate],
   );
 
   const submit = async () => {
     if (!template || !agreed) return;
-    const sig = padRef.current?.toTrimmedDataUrl();
+    const sig = sigDataUrl;
     if (!sig) {
-      setSubmitError("يرجى التوقيع داخل المربع أولاً");
+      setSubmitError("يرجى التوقيع أو رفع صورة التوقيع أولاً");
       return;
     }
     setSubmitError(null);
@@ -269,6 +281,7 @@ export default function SignFlow() {
         full_name: fullName,
         national_id: nationalId,
         phone,
+        email,
         role_id: roleId,
         token,
         template_version: template.version,
@@ -334,7 +347,7 @@ export default function SignFlow() {
           <p className="mt-1 text-sm text-gray-500">أدخل بياناتك للاطلاع على عقدك وتوقيعه إلكترونياً.</p>
 
           <div className="mt-5 space-y-4">
-            <Field label="رقم الهوية الوطنية / الإقامة" error={errors.nationalId}>
+            <Field label="رقم الهوية الوطنية / الإقامة" required error={errors.nationalId}>
               <div className="relative">
                 <input
                   className="input pl-10 tracking-wider"
@@ -374,13 +387,13 @@ export default function SignFlow() {
               </div>
             )}
 
-            <Field label="الاسم الكامل" error={errors.fullName}>
+            <Field label="الاسم الثلاثي" required error={errors.fullName} hint={registered && !nameLocked ? "الاسم المسجل غير مكتمل، يرجى إكماله ثلاثياً" : undefined}>
               <input
                 className="input"
                 autoComplete="name"
-                placeholder="مثال: أحمد محمد العلي"
+                placeholder="مثال: أحمد محمد عبدالله العلي"
                 value={fullName}
-                readOnly={registered}
+                readOnly={nameLocked}
                 onChange={(e) => {
                   setFullName(e.target.value);
                   setErrors((x) => ({ ...x, fullName: "" }));
@@ -390,6 +403,7 @@ export default function SignFlow() {
 
             <Field
               label="رقم الجوال"
+              required
               error={errors.phone}
               hint={
                 registered && !lookup?.by_token
@@ -412,7 +426,23 @@ export default function SignFlow() {
               />
             </Field>
 
-            <Field label="الوظيفة" error={errors.roleId}>
+            <Field label="البريد الإلكتروني" required error={errors.email}>
+              <input
+                className="input"
+                type="email"
+                inputMode="email"
+                autoComplete="email"
+                dir="ltr"
+                placeholder="name@example.com"
+                value={email}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  setErrors((x) => ({ ...x, email: "" }));
+                }}
+              />
+            </Field>
+
+            <Field label="الوظيفة" required error={errors.roleId}>
               <select
                 className="input"
                 value={roleId}
@@ -459,7 +489,7 @@ export default function SignFlow() {
                 <RotateCcw className="size-4" /> تعديل البيانات
               </button>
             </div>
-            <ContractPreview template={template} vars={vars} employee={employeeInfo} />
+            <ContractPreview template={template} vars={vars} employee={employeeInfo} signatureDataUrl={sigDataUrl} />
           </section>
 
           <section className="card p-4 sm:p-5">
@@ -476,9 +506,12 @@ export default function SignFlow() {
             <div className="mt-5">
               <div className="mb-2 flex items-center justify-between">
                 <h3 className="font-bold text-gray-900">التوقيع</h3>
-                <span className="text-xs text-gray-500">استخدم إصبعك أو الماوس</span>
+                <span className="text-xs text-gray-500">ارسم بإصبعك أو ارفع صورة</span>
               </div>
-              <SignaturePad ref={padRef} disabled={!agreed} onChange={setHasSig} />
+              <SignatureInput disabled={!agreed} onChange={setSigDataUrl} />
+              {sigDataUrl && (
+                <p className="mt-2 text-xs text-brand-700">✓ يظهر توقيعك الآن في معاينة العقد أعلاه في موضعه المعتمد</p>
+              )}
             </div>
 
             {submitError && <ErrorBox message={submitError} />}
@@ -486,7 +519,7 @@ export default function SignFlow() {
             <button
               type="button"
               className="btn-primary mt-5 w-full py-3.5 text-base"
-              disabled={!agreed || !hasSig || Boolean(submitting)}
+              disabled={!agreed || !sigDataUrl || Boolean(submitting)}
               onClick={submit}
             >
               {submitting ? <Loader2 className="size-5 animate-spin" /> : <Send className="size-5" />}
@@ -616,16 +649,21 @@ function Field({
   label,
   error,
   hint,
+  required,
   children,
 }: {
   label: string;
   error?: string;
   hint?: string;
+  required?: boolean;
   children: React.ReactNode;
 }) {
   return (
     <div>
-      <label className="label">{label}</label>
+      <label className="label">
+        {label}
+        {required && <span className="mr-0.5 text-red-500">*</span>}
+      </label>
       {children}
       {error ? (
         <p className="mt-1.5 text-xs font-medium text-red-600">{error}</p>

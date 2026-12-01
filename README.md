@@ -41,6 +41,8 @@
    select id from auth.users where email = 'hr@example.org';
    ```
 
+> **ترقية مشروع قائم:** شغّل ملفات `supabase/migrations/` بالترتيب (مثلاً `002_email_signature.sql`) في SQL Editor. التثبيت الجديد يكفيه `schema.sql`.
+
 ### 2) تشغيل المشروع
 ```bash
 npm install

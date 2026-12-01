@@ -21,6 +21,8 @@ interface Props {
   overridePages?: string[];
   /** إظهار زر التبديل للعرض النصي (للقوالب النصية) */
   allowTextMode?: boolean;
+  /** يُستدعى بروابط صور الصفحات بعد كل عرض (لاستخدامها في محرر موضع التوقيع) */
+  onRendered?: (urls: string[]) => void;
 }
 
 /** معاينة العقد بالتنسيق الرسمي (صفحات A4 مع الكليشة) أو كنص مريح للقراءة على الجوال */
@@ -32,6 +34,7 @@ export default function ContractPreview({
   overrideBackground,
   overridePages,
   allowTextMode = true,
+  onRendered,
 }: Props) {
   const [urls, setUrls] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -63,7 +66,10 @@ export default function ContractPreview({
         });
         made = await pagesToPreviewUrls(pages);
         releasePages(pages);
-        if (!cancelled) setUrls(made);
+        if (!cancelled) {
+          setUrls(made);
+          onRendered?.(made);
+        }
       } catch (e) {
         if (!cancelled) setError((e as Error).message || "تعذر عرض العقد");
       } finally {

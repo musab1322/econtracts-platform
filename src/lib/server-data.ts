@@ -22,6 +22,8 @@ export function toPublicTemplate(t: ContractTemplate): PublicTemplate {
     font_size: t.font_size,
     signature_box: t.signature_box,
     show_employee_block: t.show_employee_block,
+    signature_placement: t.signature_placement ?? "table",
+    signature_size: t.signature_size ?? 90,
     background_url: t.background_path ? `/api/sign/asset?template=${t.id}&kind=bg&v=${v}` : null,
     page_urls: (t.pdf_page_paths ?? []).map(
       (_, i) => `/api/sign/asset?template=${t.id}&kind=page&i=${i}&v=${v}`,
