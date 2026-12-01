@@ -7,6 +7,10 @@ export interface WhatsAppPayload {
   message: string;
   /** اسم المستلم (لمتغيرات القوالب المعتمدة) */
   name?: string;
+  /** نوع الرسالة: invite = دعوة/تذكير بالتوقيع مع الرابط الشخصي (يستخدم "__invite" في قالب الرسائل النصية إن وُجد) */
+  kind?: "invite";
+  /** الرابط الشخصي للتوقيع */
+  link?: string;
   mediaUrl?: string; // رابط الصورة (أو الملف) المرسل
   pdfUrl?: string;
   imageUrl?: string;
@@ -42,7 +46,7 @@ export async function sendWhatsApp(settings: AppSettings, p: WhatsAppPayload): P
   const first = await sendWhatsAppOnce(settings, p);
   const hasMedia = Boolean(p.mediaUrl || p.imageUrl || p.pdfUrl);
   if (first.ok || !hasMedia || !settings.whatsapp_endpoint) return first;
-  const fallback = await sendWhatsAppOnce(settings, { phone: p.phone, message: p.message, name: p.name });
+  const fallback = await sendWhatsAppOnce(settings, { phone: p.phone, message: p.message, name: p.name, link: p.link });
   return {
     ok: fallback.ok,
     status: fallback.status,
@@ -62,6 +66,15 @@ async function sendWhatsAppOnce(settings: AppSettings, p: WhatsAppPayload): Prom
     message_oneline: p.message.replace(/\s*\n+\s*/g, " — ").replace(/\s{4,}/g, "   ").slice(0, 1000),
     org: settings.org_name,
     name: (p.name ?? "").trim() || "الموظف",
+    sign_url: p.link ?? "",
+    // رمز الرابط الشخصي فقط (لأزرار الروابط الديناميكية في قوالب واتساب: https://.../sign?t={{1}})
+    sign_token: (() => {
+      try {
+        return p.link ? new URL(p.link).searchParams.get("t") ?? "" : "";
+      } catch {
+        return "";
+      }
+    })(),
     caption: p.message,
     media_url: p.mediaUrl ?? p.imageUrl ?? p.pdfUrl ?? "",
     pdf_url: p.pdfUrl ?? "",
@@ -78,6 +91,14 @@ async function sendWhatsAppOnce(settings: AppSettings, p: WhatsAppPayload): Prom
     template = JSON.parse(rawTemplate || "{}");
   } catch {
     return { ok: false, status: 0, response: "قالب جسم الطلب ليس JSON صالحاً" };
+  }
+  // قالب الرسائل النصية قد يحتوي نسخة خاصة بالدعوات: { ..., "__invite": { ... } }
+  if (template && typeof template === "object" && !Array.isArray(template)) {
+    const t = template as Record<string, unknown>;
+    const invite = t.__invite;
+    template = !hasMedia && p.kind === "invite" && invite && typeof invite === "object"
+      ? invite
+      : Object.fromEntries(Object.entries(t).filter(([k]) => !k.startsWith("__")));
   }
   const body = deepFill(template, vars) as Record<string, unknown>;
   const endpoint = fillVariables(rawEndpoint, vars, false);

@@ -111,6 +111,7 @@ export async function POST(req: Request) {
         phone: emp.phone,
         message,
         name: emp.full_name,
+        ...(b.action === "contract" ? {} : { kind: "invite" as const, link: `${baseUrl(req, settings)}/sign?t=${emp.invite_token}` }),
         mediaUrl: media.image,
         imageUrl: media.image,
         pdfUrl: media.pdf,

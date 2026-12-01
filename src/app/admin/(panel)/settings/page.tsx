@@ -52,7 +52,7 @@ const PRESETS: Preset[] = [
   },
   {
     name: "سند (SanadWA)",
-    note: "ضع مفتاح API من سند في خانة التوكن، واستبدل PHONE_NUMBER_ID (في الخانتين) بمعرّف رقمك في سند. يلزم قالبان معتمدان: econtracts_contract (برأس مستند PDF) وecontracts_notice (نصي).",
+    note: "ضع مفتاح API من سند في خانة التوكن، واستبدل PHONE_NUMBER_ID (في الخانتين) بمعرّف رقمك في سند. يلزم 3 قوالب معتمدة: econtracts_contract (برأس مستند PDF)، econtracts_invite (دعوة التوقيع مع زر رابط)، econtracts_notice (بقية الرسائل). استبدل PHONE_NUMBER_ID في كل المواضع.",
     values: {
       whatsapp_endpoint: "https://api.sanadwa.com/v1/messages/template",
       whatsapp_text_endpoint: "https://api.sanadwa.com/v1/messages/template",
@@ -83,6 +83,7 @@ const PRESETS: Preset[] = [
         null,
         2,
       ),
+      // الرسائل النصية: econtracts_notice، ودعوات/تذكير التوقيع: econtracts_invite (الاسم، الجهة، الرابط)
       whatsapp_text_body_template: JSON.stringify(
         {
           phone_number_id: "PHONE_NUMBER_ID",
@@ -90,6 +91,23 @@ const PRESETS: Preset[] = [
           template_name: "econtracts_notice",
           template_language: "ar",
           template_params: ["{{org}}", "{{message_oneline}}"],
+          __invite: {
+            phone_number_id: "PHONE_NUMBER_ID",
+            to_phone: "{{phone_plus}}",
+            template_name: "econtracts_invite",
+            template_language: "ar",
+            // النص: {{1}} الاسم و{{2}} الجهة، وزر رابط ديناميكي "توقيع العقد": .../sign?t={{1}}
+            template_components: [
+              {
+                type: "body",
+                parameters: [
+                  { type: "text", text: "{{name}}" },
+                  { type: "text", text: "{{org}}" },
+                ],
+              },
+              { type: "button", sub_type: "url", index: "0", parameters: [{ type: "text", text: "{{sign_token}}" }] },
+            ],
+          },
         },
         null,
         2,
@@ -387,7 +405,7 @@ export default function SettingsPage() {
             </Field>
           </div>
           <p className="rounded-xl bg-gray-50 p-3 text-xs leading-6 text-gray-600" dir="ltr">
-            {"{{phone}} {{phone_plus}} {{message}} {{media_url}} {{image_url}} {{pdf_url}} {{file_name}} {{token}} {{message_oneline}} {{org}} {{name}}"}
+            {"{{phone}} {{phone_plus}} {{message}} {{media_url}} {{image_url}} {{pdf_url}} {{file_name}} {{token}} {{message_oneline}} {{org}} {{name}} {{sign_url}} {{sign_token}}"}
           </p>
         </div>
 
