@@ -139,3 +139,80 @@ export async function fetchAll<T>(
   }
   return out;
 }
+
+// ---------------------------------------------------------------------------
+// تعديل بيانات الموظفين الموقّعين
+// ---------------------------------------------------------------------------
+interface WaResult {
+  ok: boolean;
+  channel: "api" | "manual";
+  status?: string;
+  manual_url?: string;
+  error?: string;
+}
+
+async function callEdit<T>(body: Record<string, unknown>): Promise<T> {
+  const res = await fetch("/api/admin/edit-requests", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error ?? "تعذر تنفيذ الطلب");
+  return data as T;
+}
+
+/** يفتح نافذة واتساب مسبقاً في الوضع اليدوي (لتجنّب حظر النوافذ المنبثقة) ثم يوجّهها للرابط */
+async function withManualWindow(settings: AppSettings, run: (manual: boolean) => Promise<WaResult | undefined>) {
+  const manual = !settings.whatsapp_enabled || !settings.whatsapp_endpoint;
+  const win = manual ? window.open("about:blank", "_blank") : null;
+  try {
+    const r = await run(manual);
+    if (r?.manual_url && (manual || !r.ok)) {
+      if (win) win.location.href = r.manual_url;
+      else window.open(r.manual_url, "_blank");
+    } else win?.close();
+    if (r && !r.ok && !manual) throw new Error("تم الحفظ لكن فشل الإرسال عبر البوابة: " + (r.error ?? "").slice(0, 120));
+    return r;
+  } catch (e) {
+    win?.close();
+    throw e;
+  }
+}
+
+/** إرسال رابط تعديل مباشر للموظف (صالح 7 أيام، لمرة واحدة) */
+export function sendEditLink(settings: AppSettings, employeeId: string) {
+  return withManualWindow(settings, (manual) =>
+    callEdit<WaResult & { link: string }>({ action: "link", employee_id: employeeId, force_manual: manual }),
+  );
+}
+
+export function rejectEditRequest(settings: AppSettings, id: string, reason: string) {
+  return withManualWindow(settings, (manual) => callEdit<WaResult>({ action: "reject", id, reason, force_manual: manual }));
+}
+
+/** اعتماد الطلب: تطبيق التعديل، تحديث ملف العقد الموقّع إن أمكن، ثم إرسال رسالة التأكيد */
+export function approveEditRequest(
+  settings: AppSettings,
+  id: string,
+  onStep?: (s: string) => void,
+): Promise<{ regenerated: boolean } & Partial<WaResult>> {
+  return withManualWindow(settings, async (manual) => {
+    onStep?.("جارٍ حفظ التعديل…");
+    const r = await callEdit<{
+      regen?: import("./contract-regen").RegenPayloadClient;
+      secret?: string;
+      data?: { full_name: string; phone: string; email: string | null };
+      whatsapp?: WaResult;
+    }>({ action: "approve", id, force_manual: manual });
+    if (r.regen && r.secret && r.data) {
+      onStep?.("جارٍ تحديث ملف العقد الموقّع…");
+      const { regenerateAndUpload } = await import("./contract-regen");
+      await regenerateAndUpload(r.regen, r.data, settings.org_name, settings.default_country_code);
+      onStep?.("جارٍ إرسال التأكيد…");
+      const w = await callEdit<WaResult>({ action: "finish", id, secret: r.secret, force_manual: manual });
+      return { ...w, regenerated: true };
+    }
+    return { ...(r.whatsapp ?? { ok: true, channel: "manual" }), regenerated: false };
+  }) as Promise<{ regenerated: boolean } & Partial<WaResult>>;
+}

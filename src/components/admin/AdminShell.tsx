@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   Archive,
   Briefcase,
+  ClipboardEdit,
   ExternalLink,
   FileSignature,
   LayoutDashboard,
@@ -40,6 +41,7 @@ const NAV = [
   { href: "/admin/employees", label: "الموظفون", icon: Users },
   { href: "/admin/roles", label: "الوظائف والعقود", icon: Briefcase },
   { href: "/admin/archive", label: "الأرشيف", icon: Archive },
+  { href: "/admin/requests", label: "طلبات التعديل", icon: ClipboardEdit },
   { href: "/admin/settings", label: "الإعدادات", icon: Settings },
 ];
 
@@ -50,6 +52,25 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
   const [error, setError] = useState("");
   const [ctx, setCtx] = useState<AdminCtx | null>(null);
   const [schemaIssues, setSchemaIssues] = useState<string[]>([]);
+  const [pendingEdits, setPendingEdits] = useState(0);
+
+  // عدد طلبات التعديل المعلّقة (شارة في القائمة)
+  useEffect(() => {
+    if (state !== "ready" || !ctx) return;
+    const sb = ctx.supabase;
+    const count = async () => {
+      const { count: n, error } = await sb.from("edit_requests").select("id", { count: "exact", head: true }).eq("status", "pending");
+      if (!error) setPendingEdits(n ?? 0);
+    };
+    void count();
+    const ch = sb
+      .channel("edit-requests-badge")
+      .on("postgres_changes", { event: "*", schema: "public", table: "edit_requests" }, () => void count())
+      .subscribe();
+    return () => {
+      void sb.removeChannel(ch);
+    };
+  }, [state, ctx?.supabase, pathname]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const load = useCallback(async () => {
     try {
@@ -82,6 +103,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
         const checks: Array<[string, PromiseLike<{ error: { message: string } | null }>]> = [
           ["002_email_signature.sql", supabase.from("contracts").select("email").limit(1)],
           ["003_logo.sql", supabase.from("app_settings").select("logo_path").limit(1)],
+          ["005_edit_requests.sql", supabase.from("edit_requests").select("id").limit(1)],
         ];
         const missing: string[] = [];
         for (const [file, q] of checks) {
@@ -166,7 +188,10 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
                 )}
               >
                 <Icon className="size-5" />
-                {label}
+                <span className="flex-1">{label}</span>
+                {href === "/admin/requests" && pendingEdits > 0 && (
+                  <span className="rounded-full bg-gold-500 px-2 py-0.5 text-[11px] font-bold text-white">{pendingEdits}</span>
+                )}
               </Link>
             ))}
             <a
@@ -219,7 +244,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
         <ConfirmHost />
 
         {/* شريط التنقل السفلي (الجوال) */}
-        <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-gray-200 bg-white pb-[env(safe-area-inset-bottom)] lg:hidden">
+        <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-6 border-t border-gray-200 bg-white pb-[env(safe-area-inset-bottom)] lg:hidden">
           {NAV.map(({ href, label, icon: Icon }) => (
             <Link
               key={href}
@@ -229,8 +254,13 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
                 isActive(href) ? "text-brand-700" : "text-gray-500",
               )}
             >
-              <Icon className="size-5" />
-              {label}
+              <span className="relative">
+                <Icon className="size-5" />
+                {href === "/admin/requests" && pendingEdits > 0 && (
+                  <span className="absolute -right-2 -top-1.5 rounded-full bg-gold-500 px-1 text-[9px] font-bold leading-4 text-white">{pendingEdits}</span>
+                )}
+              </span>
+              {href === "/admin/requests" ? "الطلبات" : href === "/admin/roles" ? "الوظائف" : label}
             </Link>
           ))}
         </nav>

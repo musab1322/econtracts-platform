@@ -9,6 +9,7 @@ import {
   Folder,
   FolderOpen,
   Image as ImageIcon,
+  Link2,
   Loader2,
   Pencil,
   Search,
@@ -18,7 +19,7 @@ import { PageHeader, useAdmin } from "@/components/admin/AdminShell";
 import { toast } from "@/components/admin/toast";
 import Modal from "@/components/admin/Modal";
 import { confirmDialog } from "@/components/admin/confirm";
-import { downloadSigned, fetchAll, openSigned } from "@/lib/admin-actions";
+import { downloadSigned, fetchAll, openSigned, sendEditLink } from "@/lib/admin-actions";
 import { downloadBlob } from "@/lib/contract-engine";
 import { BUCKET_SIGNED, type ContractRow } from "@/lib/types";
 import {
@@ -301,6 +302,28 @@ export default function ArchivePage() {
                         <ImageIcon className="size-3.5" /> صورة
                       </button>
                     )}
+                    <button
+                      className="btn-ghost p-2"
+                      aria-label="إرسال رابط تعديل"
+                      title="إرسال رابط للموظف ليصحّح بياناته (يُحدَّث العقد تلقائياً)"
+                      onClick={async () => {
+                        const ok = await confirmDialog({
+                          title: "إرسال رابط تعديل البيانات",
+                          message: (
+                            <>
+                              سيصل <b>{r.full_name}</b> رابط عبر واتساب يصحّح به بياناته مباشرة (صالح 7 أيام ولمرة واحدة)، ويُعاد إصدار ملف عقده بالبيانات الجديدة.
+                            </>
+                          ),
+                          confirmText: "نعم، أرسل الرابط",
+                        });
+                        if (!ok) return;
+                        sendEditLink(settings, r.employee_id)
+                          .then((x) => toast(x?.channel === "api" ? "تم إرسال رابط التعديل" : "تم فتح واتساب لإرسال الرابط"))
+                          .catch((e) => toast(e.message, "error"));
+                      }}
+                    >
+                      <Link2 className="size-4" />
+                    </button>
                     <button
                       className="btn-ghost p-2"
                       aria-label="تعديل"

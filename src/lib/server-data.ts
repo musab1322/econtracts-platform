@@ -2,7 +2,7 @@ import "server-only";
 import { createHash, randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
 import { getServiceSupabase } from "./supabase/server";
-import type { AppSettings, ContractTemplate, PublicTemplate } from "./types";
+import type { AppSettings } from "./types";
 
 export async function loadSettings(): Promise<AppSettings> {
   const sb = getServiceSupabase();
@@ -11,34 +11,7 @@ export async function loadSettings(): Promise<AppSettings> {
   return data as AppSettings;
 }
 
-export function logoUrl(settings: Pick<AppSettings, "logo_path">): string | null {
-  return settings.logo_path ? `/api/sign/asset?kind=logo&v=${encodeURIComponent(settings.logo_path)}` : null;
-}
-
-export function toPublicTemplate(t: ContractTemplate, settings?: AppSettings): PublicTemplate {
-  const v = encodeURIComponent(t.updated_at);
-  return {
-    id: t.id,
-    mode: t.mode,
-    title: t.title,
-    body_html: t.body_html,
-    margins: t.margins,
-    font_size: t.font_size,
-    signature_box: t.signature_box,
-    show_employee_block: t.show_employee_block,
-    signature_placement: t.signature_placement ?? "table",
-    signature_size: t.signature_size ?? 90,
-    background_url: t.background_path ? `/api/sign/asset?template=${t.id}&kind=bg&v=${v}` : null,
-    page_urls: (t.pdf_page_paths ?? []).map(
-      (_, i) => `/api/sign/asset?template=${t.id}&kind=page&i=${i}&v=${v}`,
-    ),
-    version: t.updated_at,
-    logo_url:
-      settings?.logo_on_contract !== false && t.mode === "editor" && !t.background_path && settings
-        ? logoUrl(settings)
-        : null,
-  };
-}
+export { logoUrl, toPublicTemplate } from "./template-public";
 
 export function json(data: unknown, status = 200) {
   return NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } });

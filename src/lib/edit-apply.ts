@@ -1,0 +1,155 @@
+import "server-only";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { newSecret, sha256 } from "./server-data";
+import { toPublicTemplate } from "./template-public";
+import { BUCKET_SIGNED, type AppSettings, type ContractTemplate, type PublicTemplate } from "./types";
+import {
+  contractFileName,
+  fillVariables,
+  normalizeEmail,
+  normalizeName,
+  normalizePhone,
+  validateEmail,
+  validateFullName,
+  validatePhone,
+} from "./utils";
+import { contractLinks, EDIT_APPROVED_MESSAGE, EDIT_REJECTED_MESSAGE, notifyEmployee, type NotifyResult } from "./notify";
+
+export interface EditData {
+  full_name: string;
+  phone: string;
+  email: string | null;
+}
+
+/** تنظيف بيانات التعديل والتحقق منها. تُرجع رسالة خطأ أو البيانات */
+export function cleanEditData(raw: Partial<Record<keyof EditData, string | null>>, cc: string): EditData | string {
+  const full_name = normalizeName(raw.full_name ?? "");
+  const phone = normalizePhone(raw.phone ?? "", cc);
+  const email = normalizeEmail(raw.email ?? "");
+  const err = validateFullName(full_name) || validatePhone(phone) || validateEmail(email);
+  if (err) return err;
+  return { full_name, phone, email };
+}
+
+export interface RegenPayload {
+  template: PublicTemplate;
+  signature_data_url: string;
+  signed_at: string;
+  year: number;
+  role_name: string;
+  national_id: string;
+  uploads: Record<"pdf" | "image", { path: string; token: string }>;
+  bucket: string;
+}
+
+/** العقد الموقّع للسنة الحالية لموظف */
+export async function currentSignedContract(sb: SupabaseClient, employeeId: string, year: number) {
+  const { data } = await sb
+    .from("contracts")
+    .select("*")
+    .eq("employee_id", employeeId)
+    .eq("contract_year", year)
+    .eq("status", "signed")
+    .maybeSingle();
+  return data;
+}
+
+/**
+ * تطبيق التعديل على سجل الموظف وسجل العقد (الاسم/الجوال/البريد + اسم الملف).
+ * يُرجع بيانات إعادة توليد ملف العقد إن أمكن (القالب لم يتغير منذ التوقيع).
+ */
+export async function applyEdit(
+  sb: SupabaseClient,
+  settings: AppSettings,
+  employeeId: string,
+  data: EditData,
+): Promise<{ contract: Record<string, unknown> | null; regen: RegenPayload | null }> {
+  const { error } = await sb.from("employees").update({ full_name: data.full_name, phone: data.phone, email: data.email }).eq("id", employeeId);
+  if (error) throw new Error("تعذر تحديث بيانات الموظف: " + error.message);
+
+  const c = await currentSignedContract(sb, employeeId, settings.contract_year);
+  if (!c) return { contract: null, regen: null };
+  const file_name = contractFileName(data.full_name, c.contract_year);
+  await sb.from("contracts").update({ full_name: data.full_name, phone: data.phone, email: data.email, file_name }).eq("id", c.id);
+  c.file_name = file_name;
+
+  // إعادة توليد الملف ممكنة فقط إذا كان القالب كما هو وقت التوقيع
+  if (!c.template_id || !c.signature_path || !c.pdf_path || !c.image_path) return { contract: c, regen: null };
+  const { data: t } = await sb.from("contract_templates").select("*").eq("id", c.template_id).maybeSingle();
+  const snapVersion = (c.template_snapshot as { updated_at?: string } | null)?.updated_at;
+  if (!t || !snapVersion || (t as ContractTemplate).updated_at !== snapVersion) return { contract: c, regen: null };
+  const { data: sig } = await sb.storage.from(BUCKET_SIGNED).download(c.signature_path);
+  if (!sig) return { contract: c, regen: null };
+  const b64 = Buffer.from(await sig.arrayBuffer()).toString("base64");
+
+  const uploads = {} as RegenPayload["uploads"];
+  for (const [k, path] of [["pdf", c.pdf_path], ["image", c.image_path]] as const) {
+    const { data: u, error: ue } = await sb.storage.from(BUCKET_SIGNED).createSignedUploadUrl(path, { upsert: true });
+    if (ue || !u) return { contract: c, regen: null };
+    uploads[k] = { path, token: u.token };
+  }
+  return {
+    contract: c,
+    regen: {
+      template: toPublicTemplate(t as ContractTemplate, settings),
+      signature_data_url: `data:${sig.type || "image/png"};base64,${b64}`,
+      signed_at: c.signed_at,
+      year: c.contract_year,
+      role_name: c.role_name,
+      national_id: c.national_id,
+      uploads,
+      bucket: BUCKET_SIGNED,
+    },
+  };
+}
+
+/** سرّ مؤقت يُسمح به بإنهاء رفع الملف المحدّث وإرسال الإشعار */
+export async function issueFinishSecret(sb: SupabaseClient, requestId: string): Promise<string> {
+  const secret = newSecret();
+  await sb.from("edit_requests").update({ upload_secret_hash: sha256(secret) }).eq("id", requestId);
+  return secret;
+}
+
+/** رسالة اعتماد التعديل (مع رابط العقد المحدّث إن وجد) */
+export async function notifyEditApproved(
+  sb: SupabaseClient,
+  settings: AppSettings,
+  employeeId: string,
+  data: EditData,
+  forceManual = false,
+): Promise<NotifyResult> {
+  const c = await currentSignedContract(sb, employeeId, settings.contract_year);
+  const links = c ? await contractLinks(sb, c) : null;
+  const message = fillVariables(
+    EDIT_APPROVED_MESSAGE,
+    {
+      الاسم: data.full_name,
+      الجهة: settings.org_name,
+      سطر_العقد: links?.pdf ? ` نسخة عقدك المحدّثة: ${links.pdf}` : "",
+    },
+    false,
+  );
+  return notifyEmployee(sb, settings, {
+    employeeId,
+    contractId: c?.id ?? null,
+    phone: data.phone,
+    message,
+    media: links ?? undefined,
+    forceManual,
+  });
+}
+
+export async function notifyEditRejected(
+  sb: SupabaseClient,
+  settings: AppSettings,
+  emp: { id: string; full_name: string; phone: string },
+  reason: string | null,
+  forceManual = false,
+): Promise<NotifyResult> {
+  const message = fillVariables(
+    EDIT_REJECTED_MESSAGE,
+    { الاسم: emp.full_name, الجهة: settings.org_name, سبب: reason ? ` السبب: ${reason}.` : "" },
+    false,
+  );
+  return notifyEmployee(sb, settings, { employeeId: emp.id, phone: emp.phone, message, forceManual });
+}

@@ -16,6 +16,8 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import SignatureInput from "@/components/SignatureInput";
+import SignedEditRequest from "./SignedEditRequest";
+import EditByLink from "./EditByLink";
 import ContractPreview from "@/components/ContractPreview";
 import { getBrowserSupabase } from "@/lib/supabase/client";
 import {
@@ -95,6 +97,7 @@ function dataUrlToBlob(dataUrl: string): Blob {
 export default function SignFlow() {
   const params = useSearchParams();
   const token = params.get("t") ?? undefined;
+  const editToken = params.get("e");
 
   const [config, setConfig] = useState<PublicConfig | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
@@ -116,7 +119,13 @@ export default function SignFlow() {
   const [copyPhone, setCopyPhone] = useState("");
   const [copyBusy, setCopyBusy] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
-  const [copyLinks, setCopyLinks] = useState<{ pdf_url: string; image_url: string | null } | null>(null);
+  const [copyLinks, setCopyLinks] = useState<{
+    pdf_url: string;
+    image_url: string | null;
+    employee?: { full_name: string; phone: string; email: string };
+    pending_request?: boolean;
+  } | null>(null);
+  const [showEditRequest, setShowEditRequest] = useState(false);
 
   // العقد
   const [template, setTemplate] = useState<PublicTemplate | null>(null);
@@ -288,7 +297,7 @@ export default function SignFlow() {
     [fullName, nationalId, phone, email, cc, roleName, config, signDate],
   );
 
-  const fetchCopy = async () => {
+  const fetchCopy = async (thenEdit = false) => {
     setCopyError(null);
     if (!lookup?.by_token) {
       const pErr = validatePhone(normalizePhone(copyPhone, cc));
@@ -299,12 +308,13 @@ export default function SignFlow() {
     }
     setCopyBusy(true);
     try {
-      const r = await api<{ pdf_url: string; image_url: string | null }>("/api/sign/copy", {
+      const r = await api<NonNullable<typeof copyLinks>>("/api/sign/copy", {
         national_id: nationalId,
         phone: copyPhone,
         token,
       });
       setCopyLinks(r);
+      setShowEditRequest(thenEdit);
     } catch (e) {
       setCopyError((e as Error).message);
     } finally {
@@ -392,6 +402,13 @@ export default function SignFlow() {
       </Shell>
     );
   }
+  if (editToken && config) {
+    return (
+      <Shell orgName={config.org_name} year={config.contract_year} logoUrl={config.logo_url}>
+        <EditByLink token={editToken} config={config} />
+      </Shell>
+    );
+  }
   if (!config) {
     return (
       <Shell>
@@ -450,19 +467,38 @@ export default function SignFlow() {
 
                 <div className="mt-4 border-t border-brand-200 pt-4">
                   {copyLinks ? (
-                    <div className="grid gap-2 sm:grid-cols-2">
-                      <a href={copyLinks.pdf_url} className="btn-primary py-3">
-                        <Download className="size-5" /> تحميل العقد (PDF)
-                      </a>
-                      {copyLinks.image_url && (
-                        <a href={copyLinks.image_url} className="btn-outline py-3">
-                          <ImageIcon className="size-5" /> تحميل كصورة
+                    <>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <a href={copyLinks.pdf_url} className="btn-primary py-3">
+                          <Download className="size-5" /> تحميل العقد (PDF)
                         </a>
+                        {copyLinks.image_url && (
+                          <a href={copyLinks.image_url} className="btn-outline py-3">
+                            <ImageIcon className="size-5" /> تحميل كصورة
+                          </a>
+                        )}
+                      </div>
+                      {copyLinks.pending_request && !showEditRequest && (
+                        <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                          لديك طلب تعديل بيانات قيد المراجعة لدى الموارد البشرية.
+                        </p>
                       )}
-                    </div>
+                      {showEditRequest && copyLinks.employee ? (
+                        <SignedEditRequest
+                          initial={copyLinks.employee}
+                          verify={{ national_id: nationalId, verify_phone: copyPhone, token }}
+                          countryCode={cc}
+                          onClose={() => setShowEditRequest(false)}
+                        />
+                      ) : (
+                        <button type="button" className="btn-outline mt-3 w-full bg-white py-3" onClick={() => setShowEditRequest(true)}>
+                          <Pencil className="size-5" /> طلب تعديل البيانات
+                        </button>
+                      )}
+                    </>
                   ) : (
                     <>
-                      <p className="text-sm font-semibold">تحميل نسخة من عقدك الموقّع</p>
+                      <p className="text-sm font-semibold">تحميل نسخة من عقدك أو طلب تعديل بياناتك</p>
                       {!lookup.by_token && (
                         <>
                           <p className="mt-1 text-xs text-brand-700/80">
@@ -481,10 +517,15 @@ export default function SignFlow() {
                           />
                         </>
                       )}
-                      <button type="button" className="btn-primary mt-3 w-full py-3" onClick={fetchCopy} disabled={copyBusy}>
-                        {copyBusy ? <Loader2 className="size-5 animate-spin" /> : <Download className="size-5" />}
-                        تحميل نسختي من العقد
-                      </button>
+                      <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                        <button type="button" className="btn-primary w-full py-3" onClick={() => fetchCopy(false)} disabled={copyBusy}>
+                          {copyBusy ? <Loader2 className="size-5 animate-spin" /> : <Download className="size-5" />}
+                          تحميل نسختي من العقد
+                        </button>
+                        <button type="button" className="btn-outline w-full bg-white py-3" onClick={() => fetchCopy(true)} disabled={copyBusy}>
+                          <Pencil className="size-5" /> طلب تعديل البيانات
+                        </button>
+                      </div>
                       {copyError && <p className="mt-2 text-xs font-medium text-red-600">{copyError}</p>}
                     </>
                   )}
@@ -730,7 +771,7 @@ export default function SignFlow() {
 }
 
 // ---------------------------------------------------------------------------
-function Shell({
+export function Shell({
   children,
   orgName,
   year,

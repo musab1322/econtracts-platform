@@ -1,7 +1,7 @@
 import { errorJson, isUuid, json, loadSettings } from "@/lib/server-data";
 import { getServiceSupabase } from "@/lib/supabase/server";
 import { BUCKET_SIGNED } from "@/lib/types";
-import { normalizeNationalId, normalizePhone } from "@/lib/utils";
+import { displayPhone, normalizeNationalId, normalizePhone } from "@/lib/utils";
 
 /**
  * تنزيل نسخة العقد الموقّع للسنة الحالية.
@@ -13,7 +13,7 @@ export async function POST(req: Request) {
     const sb = getServiceSupabase();
     const settings = await loadSettings();
 
-    let q = sb.from("employees").select("id,phone");
+    let q = sb.from("employees").select("id,phone,full_name,email");
     const byToken = isUuid(b.token);
     if (byToken) q = q.eq("invite_token", b.token!);
     else {
@@ -42,7 +42,24 @@ export async function POST(req: Request) {
       ? await storage.createSignedUrl(c.image_path, 600, { download: `${c.file_name}.jpg` })
       : { data: null };
     if (!pdf?.signedUrl) return errorJson("تعذر تجهيز رابط التنزيل", 500);
-    return json({ file_name: c.file_name, pdf_url: pdf.signedUrl, image_url: img?.signedUrl ?? null });
+    const { data: pending } = await sb
+      .from("edit_requests")
+      .select("id,created_at")
+      .eq("employee_id", emp.id)
+      .eq("status", "pending")
+      .maybeSingle();
+    return json({
+      file_name: c.file_name,
+      pdf_url: pdf.signedUrl,
+      image_url: img?.signedUrl ?? null,
+      // بعد التحقق: البيانات الحالية لتعبئة نموذج طلب التعديل
+      employee: {
+        full_name: emp.full_name,
+        phone: displayPhone(emp.phone ?? "", settings.default_country_code),
+        email: emp.email ?? "",
+      },
+      pending_request: Boolean(pending),
+    });
   } catch (e) {
     return errorJson(e instanceof Error ? e.message : "خطأ في الخادم", 500);
   }

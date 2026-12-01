@@ -6,6 +6,7 @@ import {
   CircleAlert,
   Download,
   FileUp,
+  Link2,
   Loader2,
   Pencil,
   Plus,
@@ -18,7 +19,7 @@ import { PageHeader, useAdmin } from "@/components/admin/AdminShell";
 import Modal from "@/components/admin/Modal";
 import { confirmDialog } from "@/components/admin/confirm";
 import { toast } from "@/components/admin/toast";
-import { fetchAll, requestCompletion } from "@/lib/admin-actions";
+import { fetchAll, requestCompletion, sendEditLink } from "@/lib/admin-actions";
 import { BUCKET_SIGNED, type JobRole } from "@/lib/types";
 import {
   cn,
@@ -340,6 +341,27 @@ export default function EmployeesPage() {
     void load();
   };
 
+  const editLink = async (e: Employee) => {
+    if (!e.phone) return toast("لا يوجد رقم جوال لهذا الموظف، أضفه أولاً", "error");
+    const ok = await confirmDialog({
+      title: "إرسال رابط تعديل البيانات",
+      message: (
+        <>
+          سيصل <b>{e.full_name || "الموظف"}</b> رابط عبر واتساب يعدّل به بياناته مباشرة دون الحاجة لاعتماد (صالح 7 أيام ولمرة واحدة). إن كان قد وقّع
+          عقده فسيُحدَّث ملف العقد بالبيانات الجديدة.
+        </>
+      ),
+      confirmText: "نعم، أرسل الرابط",
+    });
+    if (!ok) return;
+    try {
+      const r = await sendEditLink(settings, e.id);
+      toast(r?.channel === "api" ? "تم إرسال رابط التعديل عبر واتساب" : "تم فتح واتساب لإرسال رابط التعديل");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  };
+
   const askToComplete = async (e: Employee) => {
     const missing = missingFields(e);
     if (!e.phone) return toast("لا يوجد رقم جوال لهذا الموظف، أضفه أولاً ليمكن مراسلته", "error");
@@ -587,6 +609,15 @@ export default function EmployeesPage() {
                       <WhatsAppIcon className="size-4" />
                     </button>
                   )}
+                  <button
+                    className="btn-ghost p-2 disabled:opacity-30"
+                    onClick={() => editLink(e)}
+                    disabled={!e.phone}
+                    aria-label="إرسال رابط تعديل"
+                    title="إرسال رابط للموظف ليعدّل بياناته مباشرة"
+                  >
+                    <Link2 className="size-4" />
+                  </button>
                   <button className="btn-ghost p-2" onClick={() => setEditing({ ...e, phone: displayPhone(e.phone ?? "", cc), email: e.email ?? "" })} aria-label="تعديل">
                     <Pencil className="size-4" />
                   </button>
