@@ -1,0 +1,203 @@
+// أدوات مشتركة (تعمل في الخادم والمتصفح)
+
+/** تحويل الأرقام العربية/الفارسية إلى أرقام لاتينية */
+export function toLatinDigits(input: string): string {
+  return (input ?? "")
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+}
+
+export function onlyDigits(input: string): string {
+  return toLatinDigits(input ?? "").replace(/\D/g, "");
+}
+
+/** تنظيف رقم الهوية */
+export function normalizeNationalId(input: string): string {
+  return onlyDigits(input);
+}
+
+/**
+ * التحقق من رقم الهوية الوطنية / الإقامة السعودية:
+ * 10 أرقام، يبدأ بـ 1 (مواطن) أو 2 (مقيم)، مع خوارزمية رقم التحقق.
+ */
+export function isValidSaudiId(id: string): boolean {
+  if (!/^[12]\d{9}$/.test(id)) return false;
+  let sum = 0;
+  for (let i = 0; i < 10; i++) {
+    const n = Number(id[i]);
+    if (i % 2 === 0) {
+      const d = n * 2;
+      sum += d > 9 ? d - 9 : d;
+    } else {
+      sum += n;
+    }
+  }
+  return sum % 10 === 0;
+}
+
+export function validateNationalId(id: string, strict: boolean): string | null {
+  if (!id) return "رقم الهوية مطلوب";
+  if (strict) {
+    if (!/^\d{10}$/.test(id)) return "رقم الهوية يجب أن يتكون من 10 أرقام";
+    if (!/^[12]/.test(id)) return "رقم الهوية يجب أن يبدأ بـ 1 أو 2";
+    if (!isValidSaudiId(id)) return "رقم الهوية غير صحيح، يرجى التأكد منه";
+    return null;
+  }
+  if (!/^\d{6,15}$/.test(id)) return "رقم الهوية غير صحيح";
+  return null;
+}
+
+/**
+ * توحيد رقم الجوال بالصيغة الدولية بدون + (مثال: 966501234567)
+ * يقبل: 0501234567 / 501234567 / +966501234567 / 00966501234567
+ */
+export function normalizePhone(input: string, countryCode = "966"): string {
+  let d = onlyDigits(input);
+  if (!d) return "";
+  if (d.startsWith("00")) d = d.slice(2);
+  if (d.startsWith(countryCode)) return d;
+  if (d.startsWith("0")) d = d.slice(1);
+  return countryCode + d;
+}
+
+export function validatePhone(phone: string): string | null {
+  if (!phone) return "رقم الجوال مطلوب";
+  if (!/^\d{10,15}$/.test(phone)) return "رقم الجوال غير صحيح";
+  if (phone.startsWith("966") && !/^9665\d{8}$/.test(phone))
+    return "رقم الجوال السعودي يجب أن يكون بصيغة 05XXXXXXXX";
+  return null;
+}
+
+/** عرض الجوال بصيغة محلية */
+export function displayPhone(phone: string, countryCode = "966"): string {
+  if (!phone) return "";
+  if (phone.startsWith(countryCode)) return "0" + phone.slice(countryCode.length);
+  return "+" + phone;
+}
+
+export function maskPhone(phone: string, countryCode = "966"): string {
+  const p = displayPhone(phone, countryCode);
+  if (p.length < 6) return p;
+  return p.slice(0, 3) + "•".repeat(p.length - 5) + p.slice(-2);
+}
+
+export function normalizeName(input: string): string {
+  return (input ?? "").replace(/\s+/g, " ").trim();
+}
+
+/** اسم ملف آمن (يحافظ على العربية ويزيل الرموز الممنوعة في أنظمة الملفات) */
+export function safeFileName(input: string): string {
+  return normalizeName(input)
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "")
+    .replace(/\.+$/, "")
+    .slice(0, 150) || "عقد";
+}
+
+/** قاعدة التسمية المعتمدة: [اسم الموظف الكامل] - [سنة العقد] */
+export function contractFileName(fullName: string, year: number | string): string {
+  return `${safeFileName(fullName)} - ${year}`;
+}
+
+export function escapeHtml(s: string): string {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/** المتغيرات الديناميكية المدعومة داخل نص العقد */
+export const CONTRACT_VARIABLES = [
+  { key: "الاسم", label: "اسم الموظف" },
+  { key: "الهوية", label: "رقم الهوية" },
+  { key: "الجوال", label: "رقم الجوال" },
+  { key: "الوظيفة", label: "الوظيفة" },
+  { key: "التاريخ", label: "التاريخ الميلادي" },
+  { key: "التاريخ_الهجري", label: "التاريخ الهجري" },
+  { key: "السنة", label: "سنة العقد" },
+  { key: "الجهة", label: "اسم الجهة" },
+] as const;
+
+export type ContractVars = Record<string, string>;
+
+/** استبدال المتغيرات {{...}} بقيم (مع تهريب HTML عند الحاجة) */
+export function fillVariables(text: string, vars: ContractVars, html = true): string {
+  return (text ?? "").replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (m, key: string) => {
+    const k = key.trim();
+    if (!(k in vars)) return m;
+    return html ? escapeHtml(vars[k]) : vars[k];
+  });
+}
+
+export function formatGregorian(d = new Date()): string {
+  try {
+    return new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", {
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+    }).format(d);
+  } catch {
+    return d.toISOString().slice(0, 10);
+  }
+}
+
+export function formatHijri(d = new Date()): string {
+  try {
+    return new Intl.DateTimeFormat("ar-SA-u-ca-islamic-umalqura-nu-latn", {
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+    }).format(d);
+  } catch {
+    return "";
+  }
+}
+
+export function formatDateTime(iso?: string | null): string {
+  if (!iso) return "";
+  try {
+    return new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(new Date(iso));
+  } catch {
+    return iso;
+  }
+}
+
+export function buildContractVars(p: {
+  name: string;
+  nationalId: string;
+  phone: string;
+  role: string;
+  year: number | string;
+  orgName: string;
+  countryCode?: string;
+  date?: Date;
+}): ContractVars {
+  const date = p.date ?? new Date();
+  return {
+    الاسم: p.name,
+    الهوية: p.nationalId,
+    الجوال: displayPhone(p.phone, p.countryCode),
+    الوظيفة: p.role,
+    التاريخ: formatGregorian(date),
+    التاريخ_الهجري: formatHijri(date),
+    السنة: String(p.year),
+    الجهة: p.orgName,
+  };
+}
+
+/** رابط واتساب اليدوي (wa.me) */
+export function waMeLink(phone: string, text: string): string {
+  return `https://wa.me/${onlyDigits(phone)}?text=${encodeURIComponent(text)}`;
+}
+
+export function slugify(): string {
+  return "role-" + Math.random().toString(36).slice(2, 8);
+}
+
+export function cn(...classes: Array<string | false | null | undefined>): string {
+  return classes.filter(Boolean).join(" ");
+}

@@ -1,0 +1,119 @@
+export type Margins = { top: number; right: number; bottom: number; left: number };
+export type SignatureBox = { x: number; y: number; w: number; h: number };
+
+export interface JobRole {
+  id: string;
+  name: string;
+  folder_name: string;
+  slug: string;
+  sort_order: number;
+  is_active: boolean;
+  created_at?: string;
+}
+
+export interface ContractTemplate {
+  id: string;
+  role_id: string;
+  mode: "editor" | "pdf";
+  title: string;
+  body_html: string;
+  background_path: string | null;
+  margins: Margins;
+  font_size: number;
+  source_file_path: string | null;
+  source_file_type: "docx" | "pdf" | null;
+  pdf_page_paths: string[];
+  signature_box: SignatureBox;
+  show_employee_block: boolean;
+  updated_at: string;
+}
+
+export interface AppSettings {
+  id: number;
+  org_name: string;
+  contract_year: number;
+  allow_unregistered: boolean;
+  strict_id_validation: boolean;
+  default_country_code: string;
+  public_base_url: string | null;
+  consent_text: string;
+  whatsapp_enabled: boolean;
+  whatsapp_endpoint: string | null;
+  whatsapp_token: string | null;
+  whatsapp_auth_header: string;
+  whatsapp_token_prefix: string;
+  whatsapp_body_format: "json" | "form";
+  whatsapp_body_template: string;
+  whatsapp_text_endpoint: string | null;
+  whatsapp_text_body_template: string;
+  whatsapp_contract_message: string;
+  whatsapp_reminder_message: string;
+}
+
+export interface EmployeeStatusRow {
+  id: string;
+  full_name: string;
+  national_id: string;
+  phone: string;
+  role_id: string | null;
+  role_name: string | null;
+  folder_name: string | null;
+  invite_token: string;
+  source: string;
+  reminders_sent: number;
+  last_reminded_at: string | null;
+  created_at: string;
+  contract_id: string | null;
+  signed_at: string | null;
+  pdf_path: string | null;
+  image_path: string | null;
+  file_name: string | null;
+  whatsapp_status: string | null;
+  is_signed: boolean;
+}
+
+export interface ContractRow {
+  id: string;
+  employee_id: string;
+  role_id: string | null;
+  contract_year: number;
+  status: string;
+  full_name: string;
+  national_id: string;
+  phone: string;
+  role_name: string;
+  folder_name: string;
+  file_name: string;
+  pdf_path: string | null;
+  image_path: string | null;
+  signed_at: string | null;
+  whatsapp_status: string | null;
+}
+
+/** القالب كما يُرسل لواجهة الموظف (بدون مسارات التخزين) */
+export interface PublicTemplate {
+  id: string;
+  mode: "editor" | "pdf";
+  title: string;
+  body_html: string;
+  margins: Margins;
+  font_size: number;
+  signature_box: SignatureBox;
+  show_employee_block: boolean;
+  background_url: string | null;
+  page_urls: string[];
+  version: string;
+}
+
+export interface PublicConfig {
+  org_name: string;
+  contract_year: number;
+  allow_unregistered: boolean;
+  strict_id_validation: boolean;
+  default_country_code: string;
+  consent_text: string;
+  roles: Array<Pick<JobRole, "id" | "name">>;
+}
+
+export const BUCKET_TEMPLATES = "templates";
+export const BUCKET_SIGNED = "signed-contracts";

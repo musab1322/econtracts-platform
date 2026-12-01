@@ -1,0 +1,469 @@
+"use client";
+/**
+ * محرك توليد العقود في المتصفح
+ * -------------------------------------------------------------
+ * 1) قوالب "المحرر": يُبنى العقد كـ HTML (بعد دمج المتغيرات والتوقيع)،
+ *    ثم يُلتقط بدقة عالية عبر html2canvas-pro، ويُقسّم إلى صفحات A4
+ *    مع طباعة الكليشة (صورة الخلفية) خلف كل صفحة وتجنّب قطع الأسطر.
+ * 2) قوالب "PDF": تُستخدم صور صفحات الملف الأصلي، ويُطبع التوقيع
+ *    وبيانات الموظف داخل المربع المحدد على آخر صفحة.
+ * المخرجات: PDF (jsPDF) + صورة JPEG عالية الدقة لكل الصفحات.
+ */
+import DOMPurify from "dompurify";
+import type { PublicTemplate } from "./types";
+import { escapeHtml, fillVariables, type ContractVars } from "./utils";
+
+const MM_TO_PX = 96 / 25.4; // 3.7795 px لكل مم عند 96dpi
+const A4_W_MM = 210;
+const A4_H_MM = 297;
+const MAX_CANVAS_AREA = 14_000_000; // أقل من حد iOS Safari (16.7M بكسل)
+export const FONT_STACK = `"IBM Plex Sans Arabic", "Segoe UI", Tahoma, Arial, sans-serif`;
+
+export interface EmployeeInfo {
+  name: string;
+  nationalId: string;
+  phone: string;
+  role: string;
+  date: string;
+}
+
+export interface RenderInput {
+  template: PublicTemplate;
+  vars: ContractVars;
+  employee: EmployeeInfo;
+  signatureDataUrl?: string | null;
+  scale?: number;
+  /** صورة الخلفية/الصفحات كـ data URL أو رابط من نفس النطاق (اختياري لتجاوز روابط القالب) */
+  overrideBackground?: string | null;
+  overridePages?: string[];
+}
+
+export interface RenderedPage {
+  canvas: HTMLCanvasElement;
+  widthMm: number;
+  heightMm: number;
+}
+
+// ---------------------------------------------------------------------------
+// أدوات
+// ---------------------------------------------------------------------------
+const imageCache = new Map<string, Promise<HTMLImageElement>>();
+
+export function loadImage(src: string): Promise<HTMLImageElement> {
+  if (!imageCache.has(src)) {
+    const p = (async () => {
+      let url = src;
+      // نحوّل الروابط إلى blob محلي لتجنّب "tainted canvas"
+      if (!src.startsWith("data:") && !src.startsWith("blob:")) {
+        const res = await fetch(src, { cache: "force-cache" });
+        if (!res.ok) throw new Error("تعذر تحميل صورة القالب");
+        url = URL.createObjectURL(await res.blob());
+      }
+      const img = new Image();
+      img.decoding = "async";
+      img.src = url;
+      await img.decode();
+      return img;
+    })();
+    p.catch(() => imageCache.delete(src));
+    imageCache.set(src, p);
+  }
+  return imageCache.get(src)!;
+}
+
+async function ensureFonts() {
+  if (typeof document === "undefined" || !document.fonts) return;
+  try {
+    await Promise.all([
+      document.fonts.load(`400 16px "IBM Plex Sans Arabic"`, "عقد"),
+      document.fonts.load(`700 16px "IBM Plex Sans Arabic"`, "عقد"),
+    ]);
+    await document.fonts.ready;
+  } catch {
+    /* ignore */
+  }
+}
+
+function newCanvas(w: number, h: number): HTMLCanvasElement {
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(w));
+  c.height = Math.max(1, Math.round(h));
+  return c;
+}
+
+export function sanitizeHtml(html: string): string {
+  if (typeof window === "undefined") return html;
+  return DOMPurify.sanitize(html, {
+    ADD_ATTR: ["style", "dir", "align"],
+    FORBID_TAGS: ["script", "iframe", "object", "embed", "form", "input"],
+  });
+}
+
+const SIGNATURE_TOKEN = /\{\{\s*التوقيع\s*\}\}/g;
+
+function signatureHtml(sig: string | null | undefined, height = 90): string {
+  if (sig) {
+    return `<img src="${sig}" alt="التوقيع" style="height:${height}px;max-width:100%;object-fit:contain;display:inline-block;vertical-align:middle" />`;
+  }
+  return `<span style="display:inline-flex;align-items:center;justify-content:center;height:${height}px;min-width:220px;border:1.5px dashed #9aa5b1;border-radius:8px;color:#9aa5b1;font-size:13px;padding:0 12px">مكان التوقيع</span>`;
+}
+
+/** يبني HTML العقد النهائي (نص القالب + المتغيرات + جدول بيانات الموظف + التوقيع) */
+export function buildContractHtml(input: RenderInput): string {
+  const { template, vars, employee, signatureDataUrl } = input;
+  let body = sanitizeHtml(fillVariables(template.body_html, vars, true));
+  const inlineSignature = SIGNATURE_TOKEN.test(body);
+  SIGNATURE_TOKEN.lastIndex = 0;
+  if (inlineSignature) body = body.replace(SIGNATURE_TOKEN, signatureHtml(signatureDataUrl, 80));
+
+  let block = "";
+  if (template.show_employee_block) {
+    const row = (k: string, v: string) =>
+      `<tr><th style="width:32%;text-align:right;background:#f3f6f5;border:1px solid #cfd8d5;padding:6px 10px;font-weight:600;color:#14453d">${k}</th><td style="border:1px solid #cfd8d5;padding:6px 10px">${escapeHtml(v)}</td></tr>`;
+    block = `
+      <div style="margin-top:22px;break-inside:avoid">
+        <div style="font-weight:700;color:#14453d;margin-bottom:8px;font-size:0.95em">بيانات الطرف الثاني والتوقيع</div>
+        <table style="width:100%;border-collapse:collapse;font-size:0.88em">
+          ${row("الاسم", employee.name)}
+          ${row("رقم الهوية / الإقامة", employee.nationalId)}
+          ${row("رقم الجوال", employee.phone)}
+          ${row("الوظيفة", employee.role)}
+          ${row("تاريخ التوقيع", employee.date)}
+          ${
+            inlineSignature
+              ? ""
+              : `<tr><th style="text-align:right;background:#f3f6f5;border:1px solid #cfd8d5;padding:6px 10px;font-weight:600;color:#14453d">التوقيع</th><td style="border:1px solid #cfd8d5;padding:6px 10px">${signatureHtml(signatureDataUrl, 90)}</td></tr>`
+          }
+        </table>
+      </div>`;
+  } else if (!inlineSignature) {
+    block = `
+      <div style="margin-top:28px;display:flex;justify-content:flex-start">
+        <div style="text-align:center;min-width:240px">
+          <div style="font-weight:600;margin-bottom:4px">الطرف الثاني: ${escapeHtml(employee.name)}</div>
+          ${signatureHtml(signatureDataUrl, 90)}
+        </div>
+      </div>`;
+  }
+  return `<div class="contract-body">${body}</div>${block}`;
+}
+
+const CONTRACT_CSS = `
+  .ce-root{direction:rtl;text-align:right;color:#111827;line-height:1.9;font-family:${FONT_STACK};word-wrap:break-word;overflow-wrap:break-word;background:transparent}
+  .ce-root *{box-sizing:border-box}
+  .ce-root h1{font-size:1.6em;font-weight:700;margin:0 0 .5em}
+  .ce-root h2{font-size:1.35em;font-weight:700;margin:.4em 0 .5em}
+  .ce-root h3{font-size:1.15em;font-weight:700;margin:.4em 0 .4em}
+  .ce-root p{margin:0 0 .55em}
+  .ce-root ol,.ce-root ul{margin:0 0 .6em;padding-right:1.6em;padding-left:0}
+  .ce-root ol{list-style:decimal}
+  .ce-root ul{list-style:disc}
+  .ce-root li{margin-bottom:.25em}
+  .ce-root table{border-collapse:collapse;max-width:100%}
+  .ce-root td,.ce-root th{vertical-align:top}
+  .ce-root img{max-width:100%}
+  .ce-root b,.ce-root strong{font-weight:700}
+`;
+
+// ---------------------------------------------------------------------------
+// قوالب المحرر
+// ---------------------------------------------------------------------------
+/** html2canvas لا يرسم ترقيم القوائم في الاتجاه RTL بشكل موثوق، لذا نحوّل الترقيم إلى نص صريح */
+function materializeListMarkers(root: HTMLElement) {
+  root.querySelectorAll("ol, ul").forEach((list) => {
+    const ordered = list.tagName === "OL";
+    let n = Number(list.getAttribute("start") ?? 1) || 1;
+    (list as HTMLElement).style.listStyle = "none";
+    Array.from(list.children).forEach((li) => {
+      if (li.tagName !== "LI") return;
+      const marker = document.createElement("span");
+      marker.textContent = ordered ? `${n++}. ` : "• ";
+      marker.style.cssText = "display:inline-block;min-width:1.4em;font-weight:600";
+      li.insertBefore(marker, li.firstChild);
+      (li as HTMLElement).style.listStyle = "none";
+    });
+    (list as HTMLElement).style.paddingRight = "0.6em";
+  });
+}
+async function captureHtml(input: RenderInput, scale: number): Promise<{ canvas: HTMLCanvasElement; scale: number }> {
+  const { template } = input;
+  const m = template.margins;
+  const contentWidthPx = Math.round((A4_W_MM - m.left - m.right) * MM_TO_PX);
+
+  const host = document.createElement("div");
+  host.setAttribute("aria-hidden", "true");
+  host.style.cssText = "position:fixed;top:0;left:0;width:0;height:0;overflow:hidden;z-index:-1;pointer-events:none";
+  const style = document.createElement("style");
+  style.textContent = CONTRACT_CSS;
+  const el = document.createElement("div");
+  el.className = "ce-root";
+  el.dir = "rtl";
+  el.style.width = `${contentWidthPx}px`;
+  el.style.fontSize = `${template.font_size || 15}px`;
+  el.innerHTML = buildContractHtml(input);
+  materializeListMarkers(el);
+  host.appendChild(style);
+  host.appendChild(el);
+  document.body.appendChild(host);
+
+  try {
+    await ensureFonts();
+    await Promise.all(
+      Array.from(el.querySelectorAll("img")).map((img) => img.decode().catch(() => undefined)),
+    );
+    // ضبط الدقة حتى لا نتجاوز حدود مساحة الـ canvas على الجوال
+    const h = el.scrollHeight;
+    const safeScale = Math.min(scale, Math.sqrt(MAX_CANVAS_AREA / (contentWidthPx * Math.max(h, 1))));
+    const { default: html2canvas } = await import("html2canvas-pro");
+    const canvas = await html2canvas(el, {
+      scale: safeScale,
+      backgroundColor: null,
+      useCORS: true,
+      logging: false,
+      windowWidth: contentWidthPx + 40,
+    });
+    return { canvas, scale: safeScale };
+  } finally {
+    host.remove();
+  }
+}
+
+/** يبحث عن سطر فارغ (شفاف) قريب من نقطة القطع لتجنّب قطع النص */
+function findCut(ctx: CanvasRenderingContext2D, width: number, target: number, minY: number): number {
+  const from = Math.max(minY, Math.floor(target - (target - minY) * 0.3));
+  const h = target - from;
+  if (h <= 0) return target;
+  const data = ctx.getImageData(0, from, width, h).data;
+  const step = 2;
+  for (let row = h - 1; row >= 0; row--) {
+    let blank = true;
+    const off = row * width * 4;
+    for (let x = 0; x < width; x += step) {
+      if (data[off + x * 4 + 3] > 12) {
+        blank = false;
+        break;
+      }
+    }
+    if (blank) return from + row;
+  }
+  return target;
+}
+
+function drawFooter(ctx: CanvasRenderingContext2D, text: string, pageW: number, y: number, pxPerMm: number) {
+  ctx.save();
+  ctx.direction = "rtl";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = `${Math.round(3 * pxPerMm)}px ${FONT_STACK}`;
+  const w = ctx.measureText(text).width + 6 * pxPerMm;
+  const h = 5.5 * pxPerMm;
+  ctx.fillStyle = "rgba(255,255,255,0.9)";
+  ctx.beginPath();
+  ctx.roundRect(pageW / 2 - w / 2, y - h / 2, w, h, h / 2);
+  ctx.fill();
+  ctx.fillStyle = "#4b5563";
+  ctx.fillText(text, pageW / 2, y);
+  ctx.restore();
+}
+
+async function renderEditor(input: RenderInput, scale: number): Promise<RenderedPage[]> {
+  const { template } = input;
+  const m = template.margins;
+  const bgSrc = input.overrideBackground !== undefined ? input.overrideBackground : template.background_url;
+  const [{ canvas: content, scale: s }, bg] = await Promise.all([
+    captureHtml(input, scale),
+    bgSrc ? loadImage(bgSrc) : Promise.resolve(null),
+  ]);
+  const pxPerMm = MM_TO_PX * s;
+  const pageW = Math.round(A4_W_MM * pxPerMm);
+  const pageH = Math.round(A4_H_MM * pxPerMm);
+  const top = Math.round(m.top * pxPerMm);
+  const left = Math.round(m.left * pxPerMm);
+  const avail = Math.max(50, pageH - top - Math.round(m.bottom * pxPerMm));
+
+  const cctx = content.getContext("2d", { willReadFrequently: true })!;
+  const slices: Array<[number, number]> = [];
+  let y = 0;
+  while (y < content.height - 1) {
+    let end = y + avail;
+    if (end >= content.height) end = content.height;
+    else end = findCut(cctx, content.width, end, y + Math.floor(avail * 0.5));
+    slices.push([y, end]);
+    y = end;
+  }
+  if (!slices.length) slices.push([0, Math.min(avail, content.height)]);
+
+  const pages: RenderedPage[] = slices.map(([y0, y1], i) => {
+    const page = newCanvas(pageW, pageH);
+    const ctx = page.getContext("2d")!;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, pageW, pageH);
+    if (bg) ctx.drawImage(bg, 0, 0, pageW, pageH);
+    ctx.drawImage(content, 0, y0, content.width, y1 - y0, left, top, content.width, y1 - y0);
+    if (slices.length > 1) drawFooter(ctx, `صفحة ${i + 1} من ${slices.length}`, pageW, pageH - Math.max(6, m.bottom / 2) * pxPerMm, pxPerMm);
+    return { canvas: page, widthMm: A4_W_MM, heightMm: A4_H_MM };
+  });
+  content.width = content.height = 0;
+  return pages;
+}
+
+// ---------------------------------------------------------------------------
+// قوالب PDF
+// ---------------------------------------------------------------------------
+function fitText(ctx: CanvasRenderingContext2D, text: string, maxW: number, basePx: number) {
+  let size = basePx;
+  ctx.font = `600 ${size}px ${FONT_STACK}`;
+  while (ctx.measureText(text).width > maxW && size > 6) {
+    size -= 1;
+    ctx.font = `600 ${size}px ${FONT_STACK}`;
+  }
+}
+
+async function renderPdfPages(input: RenderInput, scale: number): Promise<RenderedPage[]> {
+  const { template, employee, signatureDataUrl } = input;
+  const urls = input.overridePages ?? template.page_urls;
+  const imgs = await Promise.all(urls.map((u) => loadImage(u)));
+  await ensureFonts();
+  const sig = signatureDataUrl ? await loadImage(signatureDataUrl) : null;
+
+  const pxPerMm = MM_TO_PX * Math.min(scale, 2.4);
+  return imgs.map((img, i) => {
+    const w = Math.round(A4_W_MM * pxPerMm);
+    const h = Math.round((w * img.naturalHeight) / img.naturalWidth);
+    const page = newCanvas(w, h);
+    const ctx = page.getContext("2d")!;
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+
+    if (i === imgs.length - 1) {
+      const b = template.signature_box;
+      const bx = (b.x / 100) * w;
+      const by = (b.y / 100) * h;
+      const bw = (b.w / 100) * w;
+      const bh = (b.h / 100) * h;
+      const pad = bh * 0.06;
+      let sigTop = by;
+      if (template.show_employee_block) {
+        const lines = [
+          `الاسم: ${employee.name}`,
+          `الهوية: ${employee.nationalId}   الجوال: ${employee.phone}`,
+          `الوظيفة: ${employee.role}   التاريخ: ${employee.date}`,
+        ];
+        const lineH = Math.min(bh * 0.14, 6 * pxPerMm);
+        ctx.save();
+        ctx.direction = "rtl";
+        ctx.textAlign = "right";
+        ctx.textBaseline = "top";
+        ctx.fillStyle = "#111827";
+        lines.forEach((t, k) => {
+          fitText(ctx, t, bw - pad * 2, Math.round(lineH * 0.8));
+          ctx.fillText(t, bx + bw - pad, by + pad + k * lineH);
+        });
+        ctx.restore();
+        sigTop = by + pad + lines.length * lineH;
+      }
+      const sigH = by + bh - sigTop - pad;
+      const sigW = bw - pad * 2;
+      if (sig) {
+        const r = Math.min(sigW / sig.naturalWidth, sigH / sig.naturalHeight);
+        const dw = sig.naturalWidth * r;
+        const dh = sig.naturalHeight * r;
+        ctx.drawImage(sig, bx + bw - pad - dw, sigTop + (sigH - dh) / 2, dw, dh);
+      } else {
+        ctx.save();
+        ctx.setLineDash([6, 5]);
+        ctx.strokeStyle = "#9aa5b1";
+        ctx.lineWidth = Math.max(1, pxPerMm * 0.3);
+        ctx.strokeRect(bx + pad, sigTop, sigW, Math.max(sigH, 10));
+        ctx.fillStyle = "#9aa5b1";
+        ctx.direction = "rtl";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.font = `${Math.round(4 * pxPerMm)}px ${FONT_STACK}`;
+        ctx.fillText("مكان التوقيع", bx + bw / 2, sigTop + sigH / 2);
+        ctx.restore();
+      }
+    }
+    return { canvas: page, widthMm: A4_W_MM, heightMm: (A4_W_MM * h) / w };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// الواجهة العامة
+// ---------------------------------------------------------------------------
+export async function renderContractPages(input: RenderInput): Promise<RenderedPage[]> {
+  const scale = input.scale ?? 2.4;
+  return input.template.mode === "pdf" ? renderPdfPages(input, scale) : renderEditor(input, scale);
+}
+
+export async function pagesToPdf(pages: RenderedPage[], title = "عقد"): Promise<Blob> {
+  const { jsPDF } = await import("jspdf");
+  const first = pages[0];
+  const pdf = new jsPDF({
+    unit: "mm",
+    format: [first.widthMm, first.heightMm],
+    orientation: "portrait",
+    compress: true,
+  });
+  pdf.setProperties({ title, creator: "منصة توقيع العقود" });
+  pages.forEach((p, i) => {
+    if (i > 0) pdf.addPage([p.widthMm, p.heightMm], "portrait");
+    pdf.addImage(p.canvas, "JPEG", 0, 0, p.widthMm, p.heightMm, undefined, "FAST");
+  });
+  return pdf.output("blob");
+}
+
+/** صورة واحدة عالية الدقة تجمع كل صفحات العقد */
+export async function pagesToImage(pages: RenderedPage[], quality = 0.9): Promise<Blob> {
+  const gap = 16;
+  const w = Math.max(...pages.map((p) => p.canvas.width));
+  const totalH = pages.reduce((s, p) => s + p.canvas.height, 0) + gap * (pages.length - 1);
+  const f = Math.min(1, Math.sqrt(MAX_CANVAS_AREA / (w * totalH)));
+  const out = newCanvas(w * f, totalH * f);
+  const ctx = out.getContext("2d")!;
+  ctx.fillStyle = "#e5e7eb";
+  ctx.fillRect(0, 0, out.width, out.height);
+  let y = 0;
+  for (const p of pages) {
+    ctx.drawImage(p.canvas, 0, y * f, p.canvas.width * f, p.canvas.height * f);
+    y += p.canvas.height + gap;
+  }
+  const blob = await new Promise<Blob | null>((r) => out.toBlob(r, "image/jpeg", quality));
+  out.width = out.height = 0;
+  if (!blob) throw new Error("تعذر إنشاء صورة العقد");
+  return blob;
+}
+
+export async function pagesToPreviewUrls(pages: RenderedPage[]): Promise<string[]> {
+  return Promise.all(
+    pages.map(
+      (p) =>
+        new Promise<string>((resolve, reject) =>
+          p.canvas.toBlob(
+            (b) => (b ? resolve(URL.createObjectURL(b)) : reject(new Error("preview failed"))),
+            "image/jpeg",
+            0.85,
+          ),
+        ),
+    ),
+  );
+}
+
+export function releasePages(pages: RenderedPage[]) {
+  pages.forEach((p) => {
+    p.canvas.width = 0;
+    p.canvas.height = 0;
+  });
+}
+
+export function downloadBlob(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}

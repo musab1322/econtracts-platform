@@ -1,0 +1,221 @@
+"use client";
+import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import {
+  Archive,
+  Briefcase,
+  ExternalLink,
+  FileSignature,
+  LayoutDashboard,
+  Loader2,
+  LogOut,
+  Settings,
+  ShieldAlert,
+  Users,
+} from "lucide-react";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { getBrowserSupabase } from "@/lib/supabase/client";
+import type { AppSettings } from "@/lib/types";
+import { cn } from "@/lib/utils";
+import { Toaster } from "./toast";
+
+interface AdminCtx {
+  supabase: SupabaseClient;
+  settings: AppSettings;
+  reloadSettings: () => Promise<void>;
+  email: string;
+}
+const Ctx = createContext<AdminCtx | null>(null);
+
+export function useAdmin(): AdminCtx {
+  const v = useContext(Ctx);
+  if (!v) throw new Error("useAdmin outside AdminShell");
+  return v;
+}
+
+const NAV = [
+  { href: "/admin", label: "المتابعة", icon: LayoutDashboard },
+  { href: "/admin/employees", label: "الموظفون", icon: Users },
+  { href: "/admin/roles", label: "الوظائف والعقود", icon: Briefcase },
+  { href: "/admin/archive", label: "الأرشيف", icon: Archive },
+  { href: "/admin/settings", label: "الإعدادات", icon: Settings },
+];
+
+export default function AdminShell({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const [state, setState] = useState<"loading" | "denied" | "ready" | "error">("loading");
+  const [error, setError] = useState("");
+  const [ctx, setCtx] = useState<AdminCtx | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const supabase = getBrowserSupabase();
+      const { data: u } = await supabase.auth.getUser();
+      if (!u.user) {
+        router.replace("/admin/login");
+        return;
+      }
+      const { data: isAdmin } = await supabase.rpc("is_admin");
+      if (!isAdmin) {
+        setCtx({ supabase, settings: null as unknown as AppSettings, reloadSettings: async () => {}, email: u.user.email ?? "" });
+        setState("denied");
+        return;
+      }
+      const fetchSettings = async () => {
+        const { data, error } = await supabase.from("app_settings").select("*").eq("id", 1).single();
+        if (error) throw error;
+        return data as AppSettings;
+      };
+      const settings = await fetchSettings();
+      const reloadSettings = async () => {
+        const s = await fetchSettings();
+        setCtx((c) => (c ? { ...c, settings: s } : c));
+      };
+      setCtx({ supabase, settings, reloadSettings, email: u.user.email ?? "" });
+      setState("ready");
+    } catch (e) {
+      setError((e as Error).message);
+      setState("error");
+    }
+  }, [router]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const logout = async () => {
+    await getBrowserSupabase().auth.signOut();
+    router.replace("/admin/login");
+    router.refresh();
+  };
+
+  if (state === "loading") {
+    return (
+      <div className="flex min-h-dvh items-center justify-center gap-2 text-gray-500">
+        <Loader2 className="size-5 animate-spin" /> جارٍ التحميل…
+      </div>
+    );
+  }
+  if (state === "error" || state === "denied") {
+    return (
+      <div className="flex min-h-dvh items-center justify-center p-4">
+        <div className="card max-w-md p-6 text-center">
+          <ShieldAlert className="mx-auto size-10 text-red-500" />
+          <h1 className="mt-3 text-lg font-bold">{state === "denied" ? "ليس لديك صلاحية الوصول" : "تعذر تحميل لوحة التحكم"}</h1>
+          <p className="mt-2 text-sm text-gray-500">
+            {state === "denied"
+              ? `الحساب ${ctx?.email ?? ""} ليس ضمن مشرفي الموارد البشرية. أضفه إلى جدول admins في Supabase.`
+              : error}
+          </p>
+          <button className="btn-outline mt-5" onClick={logout}>
+            <LogOut className="size-4" /> تسجيل الخروج
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const isActive = (href: string) => (href === "/admin" ? pathname === "/admin" : pathname.startsWith(href));
+
+  return (
+    <Ctx.Provider value={ctx}>
+      <div className="min-h-dvh lg:flex">
+        {/* الشريط الجانبي (سطح المكتب) */}
+        <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 flex-col bg-brand-900 text-white lg:flex">
+          <div className="flex items-center gap-3 border-b border-white/10 px-5 py-5">
+            <div className="flex size-10 items-center justify-center rounded-xl bg-white/10">
+              <FileSignature className="size-5 text-gold-300" />
+            </div>
+            <div className="min-w-0">
+              <p className="truncate font-bold">{ctx!.settings.org_name}</p>
+              <p className="text-xs text-white/60">الموارد البشرية · {ctx!.settings.contract_year}</p>
+            </div>
+          </div>
+          <nav className="flex-1 space-y-1 p-3">
+            {NAV.map(({ href, label, icon: Icon }) => (
+              <Link
+                key={href}
+                href={href}
+                className={cn(
+                  "flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition",
+                  isActive(href) ? "bg-white/15 text-white" : "text-white/70 hover:bg-white/5 hover:text-white",
+                )}
+              >
+                <Icon className="size-5" />
+                {label}
+              </Link>
+            ))}
+            <a
+              href="/sign"
+              target="_blank"
+              className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-gold-300 hover:bg-white/5"
+            >
+              <ExternalLink className="size-5" /> صفحة التوقيع
+            </a>
+          </nav>
+          <div className="border-t border-white/10 p-3">
+            <p className="truncate px-3 pb-2 text-xs text-white/50" dir="ltr">
+              {ctx!.email}
+            </p>
+            <button onClick={logout} className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm text-white/70 hover:bg-white/5">
+              <LogOut className="size-5" /> تسجيل الخروج
+            </button>
+          </div>
+        </aside>
+
+        {/* الشريط العلوي (الجوال) */}
+        <header className="sticky top-0 z-30 flex items-center justify-between bg-brand-900 px-4 py-3 text-white lg:hidden">
+          <div className="flex items-center gap-2">
+            <FileSignature className="size-5 text-gold-300" />
+            <span className="font-bold">{ctx!.settings.org_name}</span>
+          </div>
+          <button onClick={logout} className="rounded-lg p-2 text-white/70 hover:bg-white/10" aria-label="تسجيل الخروج">
+            <LogOut className="size-5" />
+          </button>
+        </header>
+
+        <main className="min-w-0 flex-1 px-3 py-4 pb-24 sm:px-6 lg:py-8 lg:pb-8">{children}</main>
+        <Toaster />
+
+        {/* شريط التنقل السفلي (الجوال) */}
+        <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-gray-200 bg-white pb-[env(safe-area-inset-bottom)] lg:hidden">
+          {NAV.map(({ href, label, icon: Icon }) => (
+            <Link
+              key={href}
+              href={href}
+              className={cn(
+                "flex flex-col items-center gap-0.5 py-2 text-[10px] font-medium",
+                isActive(href) ? "text-brand-700" : "text-gray-500",
+              )}
+            >
+              <Icon className="size-5" />
+              {label}
+            </Link>
+          ))}
+        </nav>
+      </div>
+    </Ctx.Provider>
+  );
+}
+
+export function PageHeader({
+  title,
+  subtitle,
+  actions,
+}: {
+  title: string;
+  subtitle?: string;
+  actions?: React.ReactNode;
+}) {
+  return (
+    <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+      <div>
+        <h1 className="text-xl font-bold text-gray-900 sm:text-2xl">{title}</h1>
+        {subtitle && <p className="mt-1 text-sm text-gray-500">{subtitle}</p>}
+      </div>
+      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+    </div>
+  );
+}

@@ -1,0 +1,105 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "IBM Plex Sans Arabic", "Segoe UI", Tahoma, Arial, sans-serif;
+  --color-brand-50: #eef7f4;
+  --color-brand-100: #d5ece4;
+  --color-brand-200: #a9d7c8;
+  --color-brand-300: #73bba5;
+  --color-brand-400: #3f9a80;
+  --color-brand-500: #1f7d64;
+  --color-brand-600: #14654f;
+  --color-brand-700: #0f5140;
+  --color-brand-800: #0c4134;
+  --color-brand-900: #0a342a;
+  --color-gold-100: #f6efe2;
+  --color-gold-300: #dcc39a;
+  --color-gold-500: #b08d57;
+  --color-gold-700: #7f6237;
+}
+
+:root {
+  color-scheme: light;
+}
+
+html,
+body {
+  background: #f5f7f6;
+  color: #111827;
+}
+
+body {
+  font-family: var(--font-sans);
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* قفل التمرير أثناء التوقيع باللمس */
+html.signing-lock,
+html.signing-lock body {
+  overflow: hidden !important;
+  overscroll-behavior: none !important;
+  touch-action: none;
+}
+
+.signature-surface,
+.signature-surface canvas {
+  touch-action: none;
+  -ms-touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  overscroll-behavior: contain;
+}
+
+/* مكونات عامة */
+@utility card {
+  @apply rounded-2xl border border-gray-200/80 bg-white shadow-sm;
+}
+@utility btn {
+  @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-50;
+}
+@utility btn-primary {
+  @apply btn bg-brand-600 text-white shadow-sm hover:bg-brand-700;
+}
+@utility btn-gold {
+  @apply btn bg-gold-500 text-white shadow-sm hover:bg-gold-700;
+}
+@utility btn-outline {
+  @apply btn border border-gray-300 bg-white text-gray-800 hover:bg-gray-50;
+}
+@utility btn-ghost {
+  @apply btn text-gray-700 hover:bg-gray-100;
+}
+@utility btn-danger {
+  @apply btn bg-red-600 text-white hover:bg-red-700;
+}
+@utility btn-whatsapp {
+  @apply btn bg-[#25D366] text-white hover:bg-[#1ebe5a];
+}
+@utility input {
+  @apply block w-full rounded-xl border border-gray-300 bg-white px-3.5 py-2.5 text-base text-gray-900 outline-none transition placeholder:text-gray-400 focus:border-brand-500 focus:ring-4 focus:ring-brand-100 disabled:bg-gray-100 disabled:text-gray-600 sm:text-sm;
+}
+@utility label {
+  @apply mb-1.5 block text-sm font-semibold text-gray-700;
+}
+@utility badge {
+  @apply inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold;
+}
+
+.rich-content {
+  line-height: 1.9;
+}
+.rich-content h1 { font-size: 1.6em; font-weight: 700; margin: 0 0 .5em; }
+.rich-content h2 { font-size: 1.35em; font-weight: 700; margin: .4em 0 .5em; }
+.rich-content h3 { font-size: 1.15em; font-weight: 700; margin: .4em 0 .4em; }
+.rich-content p { margin: 0 0 .55em; }
+.rich-content ol { list-style: decimal; padding-right: 1.6em; margin-bottom: .6em; }
+.rich-content ul { list-style: disc; padding-right: 1.6em; margin-bottom: .6em; }
+.rich-content table { border-collapse: collapse; }
+.rich-content td, .rich-content th { border: 1px solid #d1d5db; padding: 4px 8px; }
+.rich-content .var-chip {
+  background: #fdf6e7;
+  color: #7f6237;
+  border-radius: 6px;
+  padding: 0 4px;
+}

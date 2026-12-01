@@ -1,0 +1,317 @@
+-- =====================================================================
+--  منصة توقيع العقود الإلكترونية — مخطط قاعدة البيانات (Supabase)
+--  شغّل هذا الملف كاملاً مرة واحدة من: Supabase Dashboard → SQL Editor
+--  الملف آمن لإعادة التشغيل (idempotent) قدر الإمكان.
+-- =====================================================================
+
+create extension if not exists pgcrypto;
+
+-- ---------------------------------------------------------------------
+-- 1) المشرفون (مستخدمو لوحة التحكم)
+-- ---------------------------------------------------------------------
+create table if not exists public.admins (
+  user_id    uuid primary key references auth.users(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+
+-- دالة التحقق من صلاحية المشرف (SECURITY DEFINER لتجنّب التكرار اللانهائي في RLS)
+create or replace function public.is_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (select 1 from public.admins a where a.user_id = auth.uid());
+$$;
+
+revoke all on function public.is_admin() from public;
+grant execute on function public.is_admin() to authenticated, anon;
+
+-- ---------------------------------------------------------------------
+-- 2) الوظائف (معلم، مشرف، إداري ...)
+-- ---------------------------------------------------------------------
+create table if not exists public.job_roles (
+  id          uuid primary key default gen_random_uuid(),
+  name        text not null unique,                 -- اسم الوظيفة: معلم
+  folder_name text not null,                        -- اسم مجلد الأرشفة: المعلمين
+  slug        text not null unique,                 -- معرّف لاتيني يُستخدم في مسارات التخزين
+  sort_order  int  not null default 0,
+  is_active   boolean not null default true,
+  created_at  timestamptz not null default now(),
+  constraint job_roles_slug_chk check (slug ~ '^[a-z0-9-]+$')
+);
+
+-- ---------------------------------------------------------------------
+-- 3) قوالب العقود (قالب واحد لكل وظيفة)
+-- ---------------------------------------------------------------------
+create table if not exists public.contract_templates (
+  id                  uuid primary key default gen_random_uuid(),
+  role_id             uuid not null unique references public.job_roles(id) on delete cascade,
+  mode                text not null default 'editor' check (mode in ('editor', 'pdf')),
+  title               text not null default 'عقد عمل',
+  body_html           text not null default '',
+  background_path     text,                          -- صورة الكليشة (templates bucket)
+  margins             jsonb not null default '{"top":45,"right":20,"bottom":30,"left":20}'::jsonb, -- بالمليمتر
+  font_size           int  not null default 15,
+  source_file_path    text,                          -- ملف Word/PDF الأصلي
+  source_file_type    text check (source_file_type in ('docx', 'pdf')),
+  pdf_page_paths      text[] not null default '{}',  -- صور صفحات ملف PDF (للعرض)
+  signature_box       jsonb not null default '{"x":6,"y":80,"w":40,"h":14}'::jsonb, -- موضع التوقيع بالنسبة المئوية على آخر صفحة (قوالب PDF)
+  show_employee_block boolean not null default true, -- إظهار جدول بيانات الموظف أسفل العقد
+  updated_at          timestamptz not null default now(),
+  updated_by          uuid references auth.users(id) on delete set null
+);
+
+-- ---------------------------------------------------------------------
+-- 4) الموظفون المستهدفون
+-- ---------------------------------------------------------------------
+create table if not exists public.employees (
+  id               uuid primary key default gen_random_uuid(),
+  full_name        text not null,
+  national_id      text not null unique,
+  phone            text not null,                  -- بصيغة دولية بدون + (مثال 9665XXXXXXXX)
+  role_id          uuid references public.job_roles(id) on delete set null,
+  invite_token     uuid not null unique default gen_random_uuid(), -- رابط التوقيع الشخصي
+  source           text not null default 'import' check (source in ('import', 'manual', 'self')),
+  reminders_sent   int not null default 0,
+  last_reminded_at timestamptz,
+  created_at       timestamptz not null default now(),
+  updated_at       timestamptz not null default now(),
+  constraint employees_nid_chk check (national_id ~ '^[0-9]{6,15}$')
+);
+create index if not exists employees_role_idx on public.employees(role_id);
+create index if not exists employees_name_idx on public.employees using btree (full_name);
+
+-- ---------------------------------------------------------------------
+-- 5) العقود الموقعة (الأرشيف)
+-- ---------------------------------------------------------------------
+create table if not exists public.contracts (
+  id                 uuid primary key default gen_random_uuid(),
+  employee_id        uuid not null references public.employees(id) on delete cascade,
+  role_id            uuid references public.job_roles(id) on delete set null,
+  template_id        uuid references public.contract_templates(id) on delete set null,
+  contract_year      int  not null,
+  status             text not null default 'pending_upload' check (status in ('pending_upload', 'signed')),
+  -- لقطة من بيانات الموظف وقت التوقيع (للأرشفة القانونية)
+  full_name          text not null,
+  national_id        text not null,
+  phone              text not null,
+  role_name          text not null,
+  folder_name        text not null,               -- مجلد التصنيف: المعلمين
+  file_name          text not null,               -- اسم الملف: أحمد محمد العلي - 2026
+  pdf_path           text,                        -- signed-contracts bucket
+  image_path         text,
+  signature_path     text,
+  consent_text       text,
+  template_snapshot  jsonb,
+  upload_secret_hash text,
+  ip_address         text,
+  user_agent         text,
+  signed_at          timestamptz,
+  whatsapp_status    text,                        -- sent | failed | manual | skipped
+  whatsapp_error     text,
+  created_at         timestamptz not null default now()
+);
+create index if not exists contracts_employee_idx on public.contracts(employee_id);
+create index if not exists contracts_year_idx on public.contracts(contract_year, status);
+-- عقد موقّع واحد فقط لكل موظف في السنة
+create unique index if not exists contracts_one_signed_per_year
+  on public.contracts(employee_id, contract_year) where status = 'signed';
+
+-- ---------------------------------------------------------------------
+-- 6) الإعدادات (صف واحد)
+-- ---------------------------------------------------------------------
+create table if not exists public.app_settings (
+  id                        int primary key default 1 check (id = 1),
+  org_name                  text not null default 'الجمعية',
+  contract_year             int  not null default extract(year from now())::int,
+  allow_unregistered        boolean not null default true,   -- السماح لغير المسجلين في القائمة بالتوقيع
+  strict_id_validation      boolean not null default true,   -- التحقق من صحة رقم الهوية (10 أرقام + خوارزمية التحقق)
+  default_country_code      text not null default '966',
+  public_base_url           text,                            -- رابط المنصة المستخدم في رسائل واتساب
+  consent_text              text not null default 'أقر بأنني قرأت جميع بنود العقد وأوافق عليها',
+  whatsapp_enabled          boolean not null default false,
+  whatsapp_endpoint         text,
+  whatsapp_token            text,
+  whatsapp_auth_header      text not null default 'Authorization',
+  whatsapp_token_prefix     text not null default 'Bearer ',
+  whatsapp_body_format      text not null default 'json' check (whatsapp_body_format in ('json', 'form')),
+  whatsapp_body_template    text not null default '{"phone":"{{phone}}","message":"{{message}}","media_url":"{{media_url}}","file_name":"{{file_name}}"}', -- رسالة مع ملف (العقد الموقع)
+  whatsapp_text_endpoint    text,                                                                      -- اختياري: رابط مختلف للرسائل النصية (التذكير)
+  whatsapp_text_body_template text not null default '{"phone":"{{phone}}","message":"{{message}}"}',   -- رسالة نصية فقط (التذكير)
+  whatsapp_contract_message text not null default 'مرحباً {{الاسم}}، تم توقيع عقدك بنجاح لدى {{الجهة}}. مرفق نسخة العقد الموقّع: {{رابط_العقد}}',
+  whatsapp_reminder_message text not null default 'مرحباً {{الاسم}}، نذكّرك بتوقيع عقدك لدى {{الجهة}} عبر الرابط التالي: {{رابط_التوقيع}}',
+  updated_at                timestamptz not null default now()
+);
+alter table public.app_settings add column if not exists whatsapp_text_endpoint text;
+alter table public.app_settings add column if not exists whatsapp_text_body_template text not null default '{"phone":"{{phone}}","message":"{{message}}"}';
+insert into public.app_settings (id) values (1) on conflict (id) do nothing;
+
+-- ---------------------------------------------------------------------
+-- 7) سجل رسائل واتساب
+-- ---------------------------------------------------------------------
+create table if not exists public.whatsapp_logs (
+  id          uuid primary key default gen_random_uuid(),
+  employee_id uuid references public.employees(id) on delete cascade,
+  contract_id uuid references public.contracts(id) on delete set null,
+  kind        text not null check (kind in ('contract', 'reminder')),
+  channel     text not null check (channel in ('api', 'manual')),
+  status      text not null,
+  response    text,
+  created_at  timestamptz not null default now()
+);
+create index if not exists whatsapp_logs_employee_idx on public.whatsapp_logs(employee_id);
+
+-- ---------------------------------------------------------------------
+-- 8) عرض حالة التوقيع لكل موظف حسب سنة العقد الحالية
+-- ---------------------------------------------------------------------
+create or replace view public.employee_status
+with (security_invoker = true) as
+select
+  e.id,
+  e.full_name,
+  e.national_id,
+  e.phone,
+  e.role_id,
+  r.name        as role_name,
+  r.folder_name as folder_name,
+  e.invite_token,
+  e.source,
+  e.reminders_sent,
+  e.last_reminded_at,
+  e.created_at,
+  c.id          as contract_id,
+  c.signed_at,
+  c.pdf_path,
+  c.image_path,
+  c.file_name,
+  c.whatsapp_status,
+  (c.id is not null) as is_signed
+from public.employees e
+left join public.job_roles r on r.id = e.role_id
+left join public.app_settings s on s.id = 1
+left join public.contracts c
+  on c.employee_id = e.id
+ and c.status = 'signed'
+ and c.contract_year = s.contract_year;
+
+-- ---------------------------------------------------------------------
+-- 9) تحديث updated_at تلقائياً
+-- ---------------------------------------------------------------------
+create or replace function public.touch_updated_at()
+returns trigger language plpgsql as $$
+begin
+  new.updated_at = now();
+  return new;
+end $$;
+
+drop trigger if exists trg_employees_touch on public.employees;
+create trigger trg_employees_touch before update on public.employees
+  for each row execute function public.touch_updated_at();
+
+drop trigger if exists trg_templates_touch on public.contract_templates;
+create trigger trg_templates_touch before update on public.contract_templates
+  for each row execute function public.touch_updated_at();
+
+drop trigger if exists trg_settings_touch on public.app_settings;
+create trigger trg_settings_touch before update on public.app_settings
+  for each row execute function public.touch_updated_at();
+
+-- ---------------------------------------------------------------------
+-- 10) سياسات أمان الصفوف (RLS)
+--   * المشرفون: صلاحيات كاملة.
+--   * الموظفون (زوار بدون حساب): لا يصلون للجداول مباشرة إطلاقاً؛
+--     كل عمليات التوقيع تمر عبر واجهات API في الخادم (service role)
+--     بعد التحقق من الهوية والجوال.
+-- ---------------------------------------------------------------------
+alter table public.admins             enable row level security;
+alter table public.job_roles          enable row level security;
+alter table public.contract_templates enable row level security;
+alter table public.employees          enable row level security;
+alter table public.contracts          enable row level security;
+alter table public.app_settings       enable row level security;
+alter table public.whatsapp_logs      enable row level security;
+
+drop policy if exists admins_self_read on public.admins;
+create policy admins_self_read on public.admins
+  for select to authenticated using (user_id = auth.uid() or public.is_admin());
+
+do $$
+declare t text;
+begin
+  foreach t in array array['job_roles','contract_templates','employees','contracts','app_settings','whatsapp_logs']
+  loop
+    execute format('drop policy if exists %I on public.%I', t || '_admin_all', t);
+    execute format(
+      'create policy %I on public.%I for all to authenticated using (public.is_admin()) with check (public.is_admin())',
+      t || '_admin_all', t);
+  end loop;
+end $$;
+
+-- ---------------------------------------------------------------------
+-- 11) حاويات التخزين (Storage Buckets) — خاصة
+-- ---------------------------------------------------------------------
+insert into storage.buckets (id, name, public, file_size_limit)
+values
+  ('templates',        'templates',        false, 20971520),  -- 20MB: الكليشة وملفات Word/PDF
+  ('signed-contracts', 'signed-contracts', false, 26214400)   -- 25MB: العقود الموقعة PDF + صور
+on conflict (id) do nothing;
+
+drop policy if exists "admins manage templates bucket" on storage.objects;
+create policy "admins manage templates bucket" on storage.objects
+  for all to authenticated
+  using (bucket_id = 'templates' and public.is_admin())
+  with check (bucket_id = 'templates' and public.is_admin());
+
+drop policy if exists "admins manage signed bucket" on storage.objects;
+create policy "admins manage signed bucket" on storage.objects
+  for all to authenticated
+  using (bucket_id = 'signed-contracts' and public.is_admin())
+  with check (bucket_id = 'signed-contracts' and public.is_admin());
+
+-- ---------------------------------------------------------------------
+-- 12) التحديث اللحظي (Realtime) للوحة المتابعة
+-- ---------------------------------------------------------------------
+do $$
+begin
+  begin
+    alter publication supabase_realtime add table public.employees;
+  exception when duplicate_object then null; when undefined_object then null;
+  end;
+  begin
+    alter publication supabase_realtime add table public.contracts;
+  exception when duplicate_object then null; when undefined_object then null;
+  end;
+end $$;
+
+-- ---------------------------------------------------------------------
+-- 13) بيانات أولية: وظائف افتراضية مع قالب عقد نموذجي
+-- ---------------------------------------------------------------------
+insert into public.job_roles (name, folder_name, slug, sort_order) values
+  ('معلم',  'المعلمين',  'teachers',    1),
+  ('مشرف',  'المشرفين',  'supervisors', 2),
+  ('إداري', 'الإداريين', 'admins',      3)
+on conflict (name) do nothing;
+
+insert into public.contract_templates (role_id, title, body_html)
+select r.id,
+       'عقد عمل — ' || r.name,
+       '<h2 style="text-align:center">عقد عمل</h2>'
+    || '<p>إنه في يوم {{التاريخ}} تم الاتفاق بين كل من:</p>'
+    || '<p><b>الطرف الأول:</b> {{الجهة}}.</p>'
+    || '<p><b>الطرف الثاني:</b> {{الاسم}}، رقم الهوية/الإقامة: {{الهوية}}، رقم الجوال: {{الجوال}}.</p>'
+    || '<p>على أن يعمل الطرف الثاني لدى الطرف الأول بوظيفة <b>{{الوظيفة}}</b> وفق البنود التالية:</p>'
+    || '<ol><li>مدة العقد سنة واحدة تبدأ من تاريخ التوقيع.</li>'
+    || '<li>يلتزم الطرف الثاني بأداء المهام المسندة إليه بأمانة وإخلاص.</li>'
+    || '<li>يلتزم الطرف الثاني بأنظمة ولوائح الجمعية.</li>'
+    || '<li>تسري أحكام نظام العمل فيما لم يرد به نص في هذا العقد.</li></ol>'
+from public.job_roles r
+on conflict (role_id) do nothing;
+
+-- ---------------------------------------------------------------------
+-- 14) إضافة أول مشرف (نفّذ بعد إنشاء المستخدم من Authentication → Users)
+-- ---------------------------------------------------------------------
+-- insert into public.admins (user_id)
+-- select id from auth.users where email = 'hr@example.org'
+-- on conflict do nothing;

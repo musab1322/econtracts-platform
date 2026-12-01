@@ -1,0 +1,321 @@
+"use client";
+import { useState } from "react";
+import { Building2, Loader2, MessageCircle, Save, Send, ShieldCheck } from "lucide-react";
+import { PageHeader, useAdmin } from "@/components/admin/AdminShell";
+import { toast } from "@/components/admin/toast";
+import type { AppSettings } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+type Preset = {
+  name: string;
+  note: string;
+  values: Partial<AppSettings>;
+};
+
+const PRESETS: Preset[] = [
+  {
+    name: "بوابة عامة (JSON)",
+    note: "أي بوابة تستقبل JSON مع توكن في الترويسة.",
+    values: {
+      whatsapp_endpoint: "https://your-gateway.example.com/api/send",
+      whatsapp_text_endpoint: null,
+      whatsapp_body_format: "json",
+      whatsapp_auth_header: "Authorization",
+      whatsapp_token_prefix: "Bearer ",
+      whatsapp_body_template: JSON.stringify(
+        { phone: "{{phone}}", message: "{{message}}", media_url: "{{media_url}}", file_name: "{{file_name}}" },
+        null,
+        2,
+      ),
+      whatsapp_text_body_template: JSON.stringify({ phone: "{{phone}}", message: "{{message}}" }, null, 2),
+    },
+  },
+  {
+    name: "UltraMsg",
+    note: "استبدل INSTANCE_ID برقم المثيل، وضع التوكن في خانة التوكن.",
+    values: {
+      whatsapp_endpoint: "https://api.ultramsg.com/INSTANCE_ID/messages/image",
+      whatsapp_text_endpoint: "https://api.ultramsg.com/INSTANCE_ID/messages/chat",
+      whatsapp_body_format: "form",
+      whatsapp_auth_header: "",
+      whatsapp_token_prefix: "",
+      whatsapp_body_template: JSON.stringify(
+        { token: "{{token}}", to: "{{phone_plus}}", image: "{{image_url}}", caption: "{{message}}" },
+        null,
+        2,
+      ),
+      whatsapp_text_body_template: JSON.stringify({ token: "{{token}}", to: "{{phone_plus}}", body: "{{message}}" }, null, 2),
+    },
+  },
+  {
+    name: "WhatsApp Cloud API (Meta)",
+    note: "استبدل PHONE_NUMBER_ID. تنبيه: Meta تشترط قوالب رسائل معتمدة لبدء المحادثة.",
+    values: {
+      whatsapp_endpoint: "https://graph.facebook.com/v21.0/PHONE_NUMBER_ID/messages",
+      whatsapp_text_endpoint: null,
+      whatsapp_body_format: "json",
+      whatsapp_auth_header: "Authorization",
+      whatsapp_token_prefix: "Bearer ",
+      whatsapp_body_template: JSON.stringify(
+        {
+          messaging_product: "whatsapp",
+          to: "{{phone}}",
+          type: "document",
+          document: { link: "{{pdf_url}}", filename: "{{file_name}}", caption: "{{message}}" },
+        },
+        null,
+        2,
+      ),
+      whatsapp_text_body_template: JSON.stringify(
+        { messaging_product: "whatsapp", to: "{{phone}}", type: "text", text: { body: "{{message}}" } },
+        null,
+        2,
+      ),
+    },
+  },
+];
+
+export default function SettingsPage() {
+  const { supabase, settings, reloadSettings } = useAdmin();
+  const [s, setS] = useState<AppSettings>(settings);
+  const [saving, setSaving] = useState(false);
+  const [testPhone, setTestPhone] = useState("");
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<string | null>(null);
+
+  const set = <K extends keyof AppSettings>(k: K, v: AppSettings[K]) => setS((x) => ({ ...x, [k]: v }));
+
+  const save = async () => {
+    for (const k of ["whatsapp_body_template", "whatsapp_text_body_template"] as const) {
+      try {
+        JSON.parse(s[k] || "{}");
+      } catch {
+        return toast("قالب جسم الطلب يجب أن يكون JSON صالحاً", "error");
+      }
+    }
+    if (!s.contract_year || s.contract_year < 2000) return toast("سنة العقد غير صحيحة", "error");
+    setSaving(true);
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const { id, ...rest } = s;
+    const { error } = await supabase
+      .from("app_settings")
+      .update({ ...rest, public_base_url: rest.public_base_url?.trim() || null, whatsapp_text_endpoint: rest.whatsapp_text_endpoint?.trim() || null })
+      .eq("id", 1);
+    setSaving(false);
+    if (error) return toast(error.message, "error");
+    await reloadSettings();
+    toast("تم حفظ الإعدادات");
+  };
+
+  const test = async () => {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const res = await fetch("/api/admin/whatsapp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "test", phone: testPhone }),
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error);
+      setTestResult(`${d.ok ? "✓ نجح الإرسال" : "✗ فشل الإرسال"} — HTTP ${d.status}\n${d.response ?? ""}`);
+    } catch (e) {
+      setTestResult("✗ " + (e as Error).message);
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  return (
+    <div className="max-w-3xl">
+      <PageHeader
+        title="الإعدادات"
+        actions={
+          <button className="btn-primary" onClick={save} disabled={saving}>
+            {saving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />} حفظ الإعدادات
+          </button>
+        }
+      />
+
+      <Section icon={Building2} title="بيانات الجهة والعقود">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="اسم الجهة / الجمعية">
+            <input className="input" value={s.org_name} onChange={(e) => set("org_name", e.target.value)} />
+          </Field>
+          <Field label="سنة العقود الحالية" hint="تُستخدم في تسمية الملفات ومتابعة التوقيع">
+            <input className="input" type="number" value={s.contract_year} onChange={(e) => set("contract_year", Number(e.target.value))} />
+          </Field>
+          <Field label="رابط المنصة العام" hint="يُستخدم في روابط التذكير (اتركه فارغاً لاستخدام الرابط الحالي)">
+            <input
+              className="input"
+              dir="ltr"
+              placeholder="https://contracts.example.org"
+              value={s.public_base_url ?? ""}
+              onChange={(e) => set("public_base_url", e.target.value)}
+            />
+          </Field>
+          <Field label="رمز الدولة الافتراضي">
+            <input className="input" dir="ltr" value={s.default_country_code} onChange={(e) => set("default_country_code", e.target.value.replace(/\D/g, ""))} />
+          </Field>
+        </div>
+        <Field label="نص الإقرار الإلزامي قبل التوقيع">
+          <input className="input" value={s.consent_text} onChange={(e) => set("consent_text", e.target.value)} />
+        </Field>
+      </Section>
+
+      <Section icon={ShieldCheck} title="التحقق من الموظفين">
+        <Toggle
+          checked={s.allow_unregistered}
+          onChange={(v) => set("allow_unregistered", v)}
+          label="السماح لغير المسجلين في القائمة بالتوقيع"
+          hint="عند التعطيل: لا يمكن التوقيع إلا لمن رُفعت بياناته من الإدارة"
+        />
+        <Toggle
+          checked={s.strict_id_validation}
+          onChange={(v) => set("strict_id_validation", v)}
+          label="التحقق الصارم من رقم الهوية/الإقامة"
+          hint="10 أرقام تبدأ بـ 1 أو 2 مع التحقق من صحة الرقم"
+        />
+      </Section>
+
+      <Section icon={MessageCircle} title="الربط مع واتساب (WhatsApp Integration)">
+        <Toggle
+          checked={s.whatsapp_enabled}
+          onChange={(v) => set("whatsapp_enabled", v)}
+          label="تفعيل الإرسال التلقائي عبر بوابة واتساب"
+          hint="عند التعطيل يُستخدم الإرسال اليدوي عبر واتساب ويب (wa.me) كخيار احتياطي"
+        />
+
+        <div>
+          <p className="label">قوالب جاهزة</p>
+          <div className="flex flex-wrap gap-2">
+            {PRESETS.map((p) => (
+              <button
+                key={p.name}
+                type="button"
+                className="btn-outline px-3 py-1.5 text-xs"
+                title={p.note}
+                onClick={() => {
+                  setS((x) => ({ ...x, ...p.values }));
+                  toast(p.note, "info");
+                }}
+              >
+                {p.name}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className={cn("space-y-4", !s.whatsapp_enabled && "opacity-60")}>
+          <Field label="رابط البوابة (API Endpoint / Webhook URL) — لإرسال العقد مع الملف">
+            <input className="input" dir="ltr" value={s.whatsapp_endpoint ?? ""} onChange={(e) => set("whatsapp_endpoint", e.target.value)} />
+          </Field>
+          <Field label="رابط الرسائل النصية (اختياري — للتذكير)">
+            <input
+              className="input"
+              dir="ltr"
+              placeholder="نفس الرابط أعلاه إن تُرك فارغاً"
+              value={s.whatsapp_text_endpoint ?? ""}
+              onChange={(e) => set("whatsapp_text_endpoint", e.target.value)}
+            />
+          </Field>
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Field label="التوكن (Token)">
+              <input className="input" dir="ltr" type="password" autoComplete="off" value={s.whatsapp_token ?? ""} onChange={(e) => set("whatsapp_token", e.target.value)} />
+            </Field>
+            <Field label="ترويسة التوثيق">
+              <input className="input" dir="ltr" placeholder="Authorization" value={s.whatsapp_auth_header} onChange={(e) => set("whatsapp_auth_header", e.target.value)} />
+            </Field>
+            <Field label="بادئة التوكن">
+              <input className="input" dir="ltr" value={s.whatsapp_token_prefix} onChange={(e) => set("whatsapp_token_prefix", e.target.value)} />
+            </Field>
+          </div>
+          <Field label="صيغة جسم الطلب">
+            <select className="input" value={s.whatsapp_body_format} onChange={(e) => set("whatsapp_body_format", e.target.value as "json" | "form")}>
+              <option value="json">JSON</option>
+              <option value="form">Form (x-www-form-urlencoded)</option>
+            </select>
+          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="جسم الطلب — رسالة العقد (مع ملف)">
+              <textarea
+                className="input min-h-40 font-mono text-xs"
+                dir="ltr"
+                value={s.whatsapp_body_template}
+                onChange={(e) => set("whatsapp_body_template", e.target.value)}
+              />
+            </Field>
+            <Field label="جسم الطلب — رسالة نصية (التذكير)">
+              <textarea
+                className="input min-h-40 font-mono text-xs"
+                dir="ltr"
+                value={s.whatsapp_text_body_template}
+                onChange={(e) => set("whatsapp_text_body_template", e.target.value)}
+              />
+            </Field>
+          </div>
+          <p className="rounded-xl bg-gray-50 p-3 text-xs leading-6 text-gray-600" dir="ltr">
+            {"{{phone}} {{phone_plus}} {{message}} {{media_url}} {{image_url}} {{pdf_url}} {{file_name}} {{token}}"}
+          </p>
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="رسالة إرسال العقد الموقع" hint="{{الاسم}} {{الجهة}} {{الوظيفة}} {{رابط_العقد}}">
+            <textarea className="input min-h-28" value={s.whatsapp_contract_message} onChange={(e) => set("whatsapp_contract_message", e.target.value)} />
+          </Field>
+          <Field label="رسالة التذكير" hint="{{الاسم}} {{الجهة}} {{الوظيفة}} {{رابط_التوقيع}}">
+            <textarea className="input min-h-28" value={s.whatsapp_reminder_message} onChange={(e) => set("whatsapp_reminder_message", e.target.value)} />
+          </Field>
+        </div>
+
+        <div className="rounded-xl border border-gray-200 p-3">
+          <p className="label">تجربة الإرسال (بعد حفظ الإعدادات)</p>
+          <div className="flex gap-2">
+            <input className="input" dir="ltr" placeholder="05XXXXXXXX" value={testPhone} onChange={(e) => setTestPhone(e.target.value)} />
+            <button className="btn-whatsapp shrink-0" onClick={test} disabled={testing || !testPhone}>
+              {testing ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />} إرسال تجربة
+            </button>
+          </div>
+          {testResult && <pre className="mt-2 whitespace-pre-wrap rounded-lg bg-gray-50 p-2 text-xs text-gray-700" dir="ltr">{testResult}</pre>}
+        </div>
+      </Section>
+    </div>
+  );
+}
+
+function Section({ icon: Icon, title, children }: { icon: typeof Building2; title: string; children: React.ReactNode }) {
+  return (
+    <section className="card mb-4 space-y-4 p-5">
+      <h2 className="flex items-center gap-2 font-bold text-gray-900">
+        <Icon className="size-5 text-brand-600" /> {title}
+      </h2>
+      {children}
+    </section>
+  );
+}
+
+function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <label className="label">{label}</label>
+      {children}
+      {hint && <p className="mt-1 text-xs text-gray-500">{hint}</p>}
+    </div>
+  );
+}
+
+function Toggle({ checked, onChange, label, hint }: { checked: boolean; onChange: (v: boolean) => void; label: string; hint?: string }) {
+  return (
+    <label className="flex cursor-pointer items-start justify-between gap-4 rounded-xl border border-gray-200 p-3">
+      <span>
+        <span className="block text-sm font-semibold text-gray-800">{label}</span>
+        {hint && <span className="block text-xs text-gray-500">{hint}</span>}
+      </span>
+      <span className="relative mt-0.5 inline-flex shrink-0">
+        <input type="checkbox" className="peer sr-only" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+        <span className="h-6 w-11 rounded-full bg-gray-300 transition peer-checked:bg-brand-600" />
+        <span className="absolute right-0.5 top-0.5 size-5 rounded-full bg-white shadow transition peer-checked:-translate-x-5" />
+      </span>
+    </label>
+  );
+}

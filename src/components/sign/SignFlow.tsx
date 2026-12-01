@@ -1,0 +1,654 @@
+"use client";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import {
+  AlertCircle,
+  BadgeCheck,
+  CheckCircle2,
+  ChevronLeft,
+  Download,
+  FileText,
+  ImageIcon,
+  Loader2,
+  RotateCcw,
+  Send,
+  ShieldCheck,
+} from "lucide-react";
+import SignaturePad, { type SignaturePadHandle } from "@/components/SignaturePad";
+import ContractPreview from "@/components/ContractPreview";
+import { getBrowserSupabase } from "@/lib/supabase/client";
+import {
+  downloadBlob,
+  pagesToImage,
+  pagesToPdf,
+  releasePages,
+  renderContractPages,
+  type EmployeeInfo,
+} from "@/lib/contract-engine";
+import type { PublicConfig, PublicTemplate } from "@/lib/types";
+import {
+  buildContractVars,
+  cn,
+  displayPhone,
+  formatGregorian,
+  normalizeName,
+  normalizeNationalId,
+  normalizePhone,
+  validateNationalId,
+  validatePhone,
+} from "@/lib/utils";
+
+type Step = "form" | "contract" | "done";
+
+interface LookupResult {
+  found: boolean;
+  by_token?: boolean;
+  employee?: {
+    full_name: string;
+    national_id?: string;
+    role_id: string | null;
+    phone?: string;
+    phone_masked: string;
+  };
+  already_signed?: boolean;
+  signed_at?: string | null;
+}
+
+interface DoneState {
+  fileName: string;
+  pdf: Blob;
+  image: Blob;
+  whatsapp: { status: string; manual_url?: string };
+}
+
+async function api<T>(url: string, body?: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method: body === undefined ? "GET" : "POST",
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    cache: "no-store",
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data.error ?? "حدث خطأ غير متوقع"), { data, status: res.status });
+  return data as T;
+}
+
+function dataUrlToBlob(dataUrl: string): Blob {
+  const [head, b64] = dataUrl.split(",");
+  const mime = head.match(/:(.*?);/)?.[1] ?? "image/png";
+  const bin = atob(b64);
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return new Blob([arr], { type: mime });
+}
+
+export default function SignFlow() {
+  const params = useSearchParams();
+  const token = params.get("t") ?? undefined;
+
+  const [config, setConfig] = useState<PublicConfig | null>(null);
+  const [configError, setConfigError] = useState<string | null>(null);
+  const [step, setStep] = useState<Step>("form");
+
+  // بيانات النموذج
+  const [nationalId, setNationalId] = useState("");
+  const [fullName, setFullName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [roleId, setRoleId] = useState("");
+  const [lookup, setLookup] = useState<LookupResult | null>(null);
+  const [lookingUp, setLookingUp] = useState(false);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [formError, setFormError] = useState<string | null>(null);
+  const [loadingTemplate, setLoadingTemplate] = useState(false);
+  const lastLookup = useRef<string>("");
+
+  // العقد
+  const [template, setTemplate] = useState<PublicTemplate | null>(null);
+  const [roleName, setRoleName] = useState("");
+  const [agreed, setAgreed] = useState(false);
+  const [hasSig, setHasSig] = useState(false);
+  const padRef = useRef<SignaturePadHandle>(null);
+  const [submitting, setSubmitting] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [done, setDone] = useState<DoneState | null>(null);
+  const [signDate] = useState(() => new Date());
+
+  const cc = config?.default_country_code ?? "966";
+  const registered = Boolean(lookup?.found);
+  const roleLocked = registered && Boolean(lookup?.employee?.role_id);
+
+  useEffect(() => {
+    api<PublicConfig>("/api/sign/config")
+      .then(setConfig)
+      .catch((e) => setConfigError(e.message));
+  }, []);
+
+  // الدخول عبر الرابط الشخصي
+  useEffect(() => {
+    if (!token) return;
+    api<LookupResult>("/api/sign/lookup", { token })
+      .then((r) => {
+        if (!r.found || !r.employee) return;
+        setLookup(r);
+        setFullName(r.employee.full_name);
+        if (r.employee.national_id) {
+          setNationalId(r.employee.national_id);
+          lastLookup.current = r.employee.national_id;
+        }
+        if (r.employee.phone) setPhone(r.employee.phone);
+        if (r.employee.role_id) setRoleId(r.employee.role_id);
+      })
+      .catch(() => undefined);
+  }, [token]);
+
+  const doLookup = useCallback(
+    async (raw: string) => {
+      const nid = normalizeNationalId(raw);
+      if (!config || nid.length < 10 || nid === lastLookup.current) return;
+      lastLookup.current = nid;
+      setLookingUp(true);
+      try {
+        const r = await api<LookupResult>("/api/sign/lookup", { national_id: nid });
+        setLookup(r);
+        if (r.found && r.employee) {
+          setFullName(r.employee.full_name);
+          if (r.employee.role_id) setRoleId(r.employee.role_id);
+        }
+      } catch {
+        setLookup(null);
+      } finally {
+        setLookingUp(false);
+      }
+    },
+    [config],
+  );
+
+  const onNationalIdChange = (v: string) => {
+    const clean = normalizeNationalId(v).slice(0, 15);
+    setNationalId(clean);
+    setErrors((e) => ({ ...e, nationalId: "" }));
+    if (clean !== lastLookup.current && lookup && !lookup.by_token) {
+      setLookup(null);
+      lastLookup.current = "";
+    }
+    if (clean.length === 10) void doLookup(clean);
+  };
+
+  const validate = (): boolean => {
+    if (!config) return false;
+    const e: Record<string, string> = {};
+    const idErr = validateNationalId(nationalId, config.strict_id_validation);
+    if (idErr) e.nationalId = idErr;
+    if (normalizeName(fullName).split(" ").length < 2) e.fullName = "يرجى إدخال الاسم الكامل (الاسم الأول واسم العائلة على الأقل)";
+    const pErr = validatePhone(normalizePhone(phone, cc));
+    if (pErr) e.phone = pErr;
+    if (!roleId) e.roleId = "يرجى اختيار الوظيفة";
+    setErrors(e);
+    return Object.keys(e).length === 0;
+  };
+
+  const goToContract = async () => {
+    setFormError(null);
+    if (!validate()) return;
+    if (!registered && config && !config.allow_unregistered) {
+      setFormError("رقم الهوية غير مسجل في قائمة الموظفين، يرجى التواصل مع الموارد البشرية.");
+      return;
+    }
+    if (lookup?.already_signed) return;
+    setLoadingTemplate(true);
+    try {
+      const r = await api<{ role: { id: string; name: string }; template: PublicTemplate }>("/api/sign/template", {
+        role_id: roleId,
+      });
+      setTemplate(r.template);
+      setRoleName(r.role.name);
+      setStep("contract");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (e) {
+      setFormError((e as Error).message);
+    } finally {
+      setLoadingTemplate(false);
+    }
+  };
+
+  const employeeInfo: EmployeeInfo = useMemo(
+    () => ({
+      name: normalizeName(fullName),
+      nationalId,
+      phone: displayPhone(normalizePhone(phone, cc), cc),
+      role: roleName,
+      date: formatGregorian(signDate),
+    }),
+    [fullName, nationalId, phone, cc, roleName, signDate],
+  );
+
+  const vars = useMemo(
+    () =>
+      buildContractVars({
+        name: normalizeName(fullName),
+        nationalId,
+        phone: normalizePhone(phone, cc),
+        role: roleName,
+        year: config?.contract_year ?? new Date().getFullYear(),
+        orgName: config?.org_name ?? "",
+        countryCode: cc,
+        date: signDate,
+      }),
+    [fullName, nationalId, phone, cc, roleName, config, signDate],
+  );
+
+  const submit = async () => {
+    if (!template || !agreed) return;
+    const sig = padRef.current?.toTrimmedDataUrl();
+    if (!sig) {
+      setSubmitError("يرجى التوقيع داخل المربع أولاً");
+      return;
+    }
+    setSubmitError(null);
+    try {
+      setSubmitting("جارٍ إنشاء ملف العقد الموقّع…");
+      const pages = await renderContractPages({
+        template,
+        vars,
+        employee: employeeInfo,
+        signatureDataUrl: sig,
+        scale: 2.4,
+      });
+      const pdf = await pagesToPdf(pages, `عقد ${employeeInfo.name}`);
+      const image = await pagesToImage(pages);
+      releasePages(pages);
+
+      setSubmitting("جارٍ التحقق من البيانات…");
+      const prep = await api<{
+        contract_id: string;
+        secret: string;
+        file_name: string;
+        bucket: string;
+        uploads: Record<"pdf" | "image" | "signature", { path: string; token: string }>;
+      }>("/api/sign/prepare", {
+        full_name: fullName,
+        national_id: nationalId,
+        phone,
+        role_id: roleId,
+        token,
+        template_version: template.version,
+      });
+
+      setSubmitting("جارٍ رفع العقد وحفظه في الأرشيف…");
+      const storage = getBrowserSupabase().storage.from(prep.bucket);
+      const files: Array<["pdf" | "image" | "signature", Blob, string]> = [
+        ["pdf", pdf, "application/pdf"],
+        ["image", image, "image/jpeg"],
+        ["signature", dataUrlToBlob(sig), "image/png"],
+      ];
+      for (const [key, blob, type] of files) {
+        const u = prep.uploads[key];
+        const { error } = await storage.uploadToSignedUrl(u.path, u.token, blob, { contentType: type, upsert: true });
+        if (error) throw new Error("تعذر رفع ملف العقد، تحقق من اتصال الإنترنت وحاول مرة أخرى");
+      }
+
+      setSubmitting("جارٍ اعتماد العقد وإرسال نسخة عبر واتساب…");
+      const done = await api<{ ok: boolean; file_name: string; whatsapp: { status: string; manual_url?: string } }>(
+        "/api/sign/complete",
+        { contract_id: prep.contract_id, secret: prep.secret },
+      );
+      setDone({ fileName: prep.file_name, pdf, image, whatsapp: done.whatsapp ?? { status: "manual" } });
+      setStep("done");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (e) {
+      setSubmitError((e as Error).message);
+    } finally {
+      setSubmitting(null);
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  if (configError) {
+    return (
+      <Shell>
+        <div className="card flex items-start gap-3 p-5 text-red-700">
+          <AlertCircle className="mt-0.5 size-5 shrink-0" />
+          <div>
+            <p className="font-semibold">تعذر تحميل المنصة</p>
+            <p className="mt-1 text-sm text-red-600/80">{configError}</p>
+          </div>
+        </div>
+      </Shell>
+    );
+  }
+  if (!config) {
+    return (
+      <Shell>
+        <div className="card flex items-center justify-center gap-2 p-10 text-gray-500">
+          <Loader2 className="size-5 animate-spin" /> جارٍ التحميل…
+        </div>
+      </Shell>
+    );
+  }
+
+  return (
+    <Shell orgName={config.org_name} year={config.contract_year} step={step}>
+      {step === "form" && (
+        <section className="card p-5 sm:p-6">
+          <h2 className="text-lg font-bold text-gray-900">بيانات الموظف</h2>
+          <p className="mt-1 text-sm text-gray-500">أدخل بياناتك للاطلاع على عقدك وتوقيعه إلكترونياً.</p>
+
+          <div className="mt-5 space-y-4">
+            <Field label="رقم الهوية الوطنية / الإقامة" error={errors.nationalId}>
+              <div className="relative">
+                <input
+                  className="input pl-10 tracking-wider"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  dir="ltr"
+                  placeholder="1XXXXXXXXX"
+                  value={nationalId}
+                  disabled={Boolean(lookup?.by_token)}
+                  onChange={(e) => onNationalIdChange(e.target.value)}
+                  onBlur={() => doLookup(nationalId)}
+                />
+                <span className="absolute inset-y-0 left-3 flex items-center">
+                  {lookingUp ? (
+                    <Loader2 className="size-4 animate-spin text-gray-400" />
+                  ) : registered ? (
+                    <BadgeCheck className="size-5 text-brand-600" />
+                  ) : null}
+                </span>
+              </div>
+              {registered && !lookup?.already_signed && (
+                <p className="mt-1.5 flex items-center gap-1 text-xs font-medium text-brand-700">
+                  <ShieldCheck className="size-3.5" /> مسجل لدى الموارد البشرية — تم جلب بياناتك تلقائياً
+                </p>
+              )}
+            </Field>
+
+            {lookup?.already_signed && (
+              <div className="flex items-start gap-3 rounded-xl border border-brand-200 bg-brand-50 p-4 text-brand-800">
+                <CheckCircle2 className="mt-0.5 size-5 shrink-0" />
+                <div className="text-sm">
+                  <p className="font-semibold">تم توقيع عقدك لعام {config.contract_year} مسبقاً.</p>
+                  <p className="mt-1 text-brand-700/80">
+                    لطلب نسخة من العقد يرجى التواصل مع إدارة الموارد البشرية.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            <Field label="الاسم الكامل" error={errors.fullName}>
+              <input
+                className="input"
+                autoComplete="name"
+                placeholder="مثال: أحمد محمد العلي"
+                value={fullName}
+                readOnly={registered}
+                onChange={(e) => {
+                  setFullName(e.target.value);
+                  setErrors((x) => ({ ...x, fullName: "" }));
+                }}
+              />
+            </Field>
+
+            <Field
+              label="رقم الجوال"
+              error={errors.phone}
+              hint={
+                registered && !lookup?.by_token
+                  ? `أدخل رقم الجوال المسجل لدى الموارد البشرية (${lookup?.employee?.phone_masked})`
+                  : "سيتم إرسال نسخة العقد الموقّع إلى هذا الرقم عبر واتساب"
+              }
+            >
+              <input
+                className="input tracking-wider"
+                inputMode="tel"
+                autoComplete="tel"
+                dir="ltr"
+                placeholder="05XXXXXXXX"
+                value={phone}
+                disabled={Boolean(lookup?.by_token)}
+                onChange={(e) => {
+                  setPhone(e.target.value);
+                  setErrors((x) => ({ ...x, phone: "" }));
+                }}
+              />
+            </Field>
+
+            <Field label="الوظيفة" error={errors.roleId}>
+              <select
+                className="input"
+                value={roleId}
+                disabled={roleLocked}
+                onChange={(e) => {
+                  setRoleId(e.target.value);
+                  setErrors((x) => ({ ...x, roleId: "" }));
+                }}
+              >
+                <option value="">اختر الوظيفة…</option>
+                {config.roles.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </div>
+
+          {formError && <ErrorBox message={formError} />}
+
+          <button
+            type="button"
+            className="btn-primary mt-6 w-full py-3.5 text-base"
+            onClick={goToContract}
+            disabled={loadingTemplate || lookingUp || Boolean(lookup?.already_signed)}
+          >
+            {loadingTemplate ? <Loader2 className="size-5 animate-spin" /> : <FileText className="size-5" />}
+            عرض العقد
+            <ChevronLeft className="size-5" />
+          </button>
+        </section>
+      )}
+
+      {step === "contract" && template && (
+        <div className="space-y-4">
+          <section className="card overflow-hidden">
+            <div className="flex items-center justify-between gap-2 border-b border-gray-100 px-4 py-3">
+              <div className="min-w-0">
+                <h2 className="truncate font-bold text-gray-900">{template.title}</h2>
+                <p className="text-xs text-gray-500">الوظيفة: {roleName}</p>
+              </div>
+              <button type="button" className="btn-ghost shrink-0 px-2 text-xs" onClick={() => setStep("form")}>
+                <RotateCcw className="size-4" /> تعديل البيانات
+              </button>
+            </div>
+            <ContractPreview template={template} vars={vars} employee={employeeInfo} />
+          </section>
+
+          <section className="card p-4 sm:p-5">
+            <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-gold-300 bg-gold-100/60 p-4">
+              <input
+                type="checkbox"
+                className="mt-1 size-5 shrink-0 accent-brand-600"
+                checked={agreed}
+                onChange={(e) => setAgreed(e.target.checked)}
+              />
+              <span className="text-sm font-semibold leading-6 text-gray-800">{config.consent_text}</span>
+            </label>
+
+            <div className="mt-5">
+              <div className="mb-2 flex items-center justify-between">
+                <h3 className="font-bold text-gray-900">التوقيع</h3>
+                <span className="text-xs text-gray-500">استخدم إصبعك أو الماوس</span>
+              </div>
+              <SignaturePad ref={padRef} disabled={!agreed} onChange={setHasSig} />
+            </div>
+
+            {submitError && <ErrorBox message={submitError} />}
+
+            <button
+              type="button"
+              className="btn-primary mt-5 w-full py-3.5 text-base"
+              disabled={!agreed || !hasSig || Boolean(submitting)}
+              onClick={submit}
+            >
+              {submitting ? <Loader2 className="size-5 animate-spin" /> : <Send className="size-5" />}
+              {submitting ? "جارٍ الإرسال…" : "اعتماد وإرسال العقد"}
+            </button>
+            {submitting && <p className="mt-2 text-center text-xs text-gray-500">{submitting}</p>}
+          </section>
+        </div>
+      )}
+
+      {step === "done" && done && (
+        <section className="card p-6 text-center">
+          <div className="mx-auto flex size-16 items-center justify-center rounded-full bg-brand-50">
+            <CheckCircle2 className="size-10 text-brand-600" />
+          </div>
+          <h2 className="mt-4 text-xl font-bold text-gray-900">تم توقيع العقد بنجاح</h2>
+          <p className="mt-1 text-sm text-gray-500">
+            شكراً لك {employeeInfo.name.split(" ")[0]}، تم حفظ عقدك في أرشيف الموارد البشرية.
+          </p>
+          <p className="mt-3 inline-block rounded-lg bg-gray-50 px-3 py-1.5 text-xs text-gray-600">
+            <bdi>{done.fileName}</bdi>
+            <bdi dir="ltr">.pdf</bdi>
+          </p>
+
+          <div className="mt-6 grid gap-3 sm:grid-cols-2">
+            <button type="button" className="btn-primary py-3" onClick={() => downloadBlob(done.pdf, `${done.fileName}.pdf`)}>
+              <Download className="size-5" /> تحميل العقد (PDF)
+            </button>
+            <button type="button" className="btn-outline py-3" onClick={() => downloadBlob(done.image, `${done.fileName}.jpg`)}>
+              <ImageIcon className="size-5" /> تحميل كصورة
+            </button>
+          </div>
+
+          <div
+            className={cn(
+              "mt-5 rounded-xl p-4 text-sm",
+              done.whatsapp.status === "sent" ? "bg-[#25D366]/10 text-[#128C7E]" : "bg-gray-50 text-gray-600",
+            )}
+          >
+            {done.whatsapp.status === "sent" ? (
+              <p className="font-semibold">✓ تم إرسال نسخة من العقد إلى واتساب على الرقم {employeeInfo.phone}</p>
+            ) : (
+              <>
+                <p>يمكنك إرسال رابط نسخة العقد إلى واتساب الخاص بك:</p>
+                {done.whatsapp.manual_url && (
+                  <a href={done.whatsapp.manual_url} target="_blank" rel="noreferrer" className="btn-whatsapp mt-3 w-full py-3">
+                    <WhatsAppIcon /> إرسال نسخة عبر واتساب
+                  </a>
+                )}
+              </>
+            )}
+          </div>
+        </section>
+      )}
+    </Shell>
+  );
+}
+
+// ---------------------------------------------------------------------------
+function Shell({
+  children,
+  orgName,
+  year,
+  step,
+}: {
+  children: React.ReactNode;
+  orgName?: string;
+  year?: number;
+  step?: Step;
+}) {
+  const steps: Array<[Step, string]> = [
+    ["form", "البيانات"],
+    ["contract", "العقد والتوقيع"],
+    ["done", "تم"],
+  ];
+  const idx = steps.findIndex(([s]) => s === step);
+  return (
+    <div className="min-h-dvh pb-10">
+      <header className="relative overflow-hidden bg-gradient-to-bl from-brand-700 via-brand-800 to-brand-900 px-4 pb-16 pt-6 text-white">
+        <div
+          className="pointer-events-none absolute inset-0 opacity-[.07]"
+          style={{
+            backgroundImage:
+              "radial-gradient(circle at 20% 20%, #fff 1px, transparent 1px), radial-gradient(circle at 80% 60%, #fff 1px, transparent 1px)",
+            backgroundSize: "22px 22px",
+          }}
+        />
+        <div className="relative mx-auto flex max-w-2xl items-center gap-3">
+          <div className="flex size-11 items-center justify-center rounded-xl bg-white/10 ring-1 ring-white/20">
+            <FileText className="size-6 text-gold-300" />
+          </div>
+          <div>
+            <h1 className="text-lg font-bold leading-tight">{orgName ?? "منصة العقود"}</h1>
+            <p className="text-xs text-white/70">
+              إدارة الموارد البشرية — توقيع العقود الإلكترونية {year ? `· ${year}` : ""}
+            </p>
+          </div>
+        </div>
+        {step && (
+          <ol className="relative mx-auto mt-6 flex max-w-2xl items-center gap-2 text-xs">
+            {steps.map(([s, label], i) => (
+              <li key={s} className="flex flex-1 items-center gap-2">
+                <span
+                  className={cn(
+                    "flex size-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold",
+                    i <= idx ? "bg-gold-500 text-white" : "bg-white/15 text-white/70",
+                  )}
+                >
+                  {i + 1}
+                </span>
+                <span className={cn("truncate", i <= idx ? "text-white" : "text-white/60")}>{label}</span>
+                {i < steps.length - 1 && <span className="h-px flex-1 bg-white/20" />}
+              </li>
+            ))}
+          </ol>
+        )}
+      </header>
+      <main className="relative mx-auto -mt-10 max-w-2xl px-3 sm:px-4">{children}</main>
+      <footer className="mt-8 text-center text-xs text-gray-400">
+        بياناتك محمية ولا تُستخدم إلا لأغراض التعاقد
+      </footer>
+    </div>
+  );
+}
+
+function Field({
+  label,
+  error,
+  hint,
+  children,
+}: {
+  label: string;
+  error?: string;
+  hint?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div>
+      <label className="label">{label}</label>
+      {children}
+      {error ? (
+        <p className="mt-1.5 text-xs font-medium text-red-600">{error}</p>
+      ) : hint ? (
+        <p className="mt-1.5 text-xs text-gray-500">{hint}</p>
+      ) : null}
+    </div>
+  );
+}
+
+function ErrorBox({ message }: { message: string }) {
+  return (
+    <div className="mt-4 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+      <AlertCircle className="mt-0.5 size-4 shrink-0" />
+      <span>{message}</span>
+    </div>
+  );
+}
+
+export function WhatsAppIcon({ className = "size-5" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="currentColor" aria-hidden="true">
+      <path d="M17.47 14.38c-.3-.15-1.76-.87-2.03-.97-.27-.1-.47-.15-.67.15-.2.3-.77.97-.94 1.17-.17.2-.35.22-.64.07-.3-.15-1.26-.46-2.4-1.48-.89-.79-1.49-1.77-1.66-2.07-.17-.3-.02-.46.13-.61.13-.13.3-.35.45-.52.15-.17.2-.3.3-.5.1-.2.05-.37-.02-.52-.08-.15-.67-1.61-.92-2.21-.24-.58-.49-.5-.67-.51h-.57c-.2 0-.52.07-.79.37-.27.3-1.04 1.02-1.04 2.48s1.07 2.88 1.21 3.08c.15.2 2.1 3.2 5.08 4.49.71.31 1.26.49 1.69.63.71.23 1.36.2 1.87.12.57-.09 1.76-.72 2.01-1.41.25-.7.25-1.29.17-1.41-.07-.13-.27-.2-.57-.35M12.05 21.5h-.01a9.4 9.4 0 0 1-4.8-1.31l-.34-.2-3.57.93.95-3.48-.22-.36a9.4 9.4 0 0 1-1.44-5.01c0-5.2 4.23-9.43 9.44-9.43 2.52 0 4.89.98 6.67 2.77a9.37 9.37 0 0 1 2.76 6.67c0 5.2-4.24 9.43-9.44 9.43m8.03-17.46A11.27 11.27 0 0 0 12.05.72C5.8.72.7 5.8.7 12.07c0 2 .52 3.95 1.52 5.67L.6 23.65l6.05-1.59a11.3 11.3 0 0 0 5.4 1.38h.01c6.25 0 11.34-5.09 11.35-11.35 0-3.03-1.18-5.88-3.33-8.03" />
+    </svg>
+  );
+}

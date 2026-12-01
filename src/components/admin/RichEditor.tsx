@@ -1,0 +1,154 @@
+"use client";
+import { useEffect, useRef } from "react";
+import {
+  AlignCenter,
+  AlignJustify,
+  AlignLeft,
+  AlignRight,
+  Bold,
+  Heading2,
+  Heading3,
+  Italic,
+  List,
+  ListOrdered,
+  Pilcrow,
+  Redo2,
+  RemoveFormatting,
+  Underline,
+  Undo2,
+} from "lucide-react";
+import { CONTRACT_VARIABLES } from "@/lib/utils";
+import { sanitizeHtml } from "@/lib/contract-engine";
+
+interface Props {
+  value: string;
+  onChange: (html: string) => void;
+  fontSize?: number;
+}
+
+/**
+ * محرر نصوص متقدم (contentEditable) مع شريط أدوات وإدراج المتغيرات الديناميكية.
+ * يحفظ HTML يتم دمج المتغيرات فيه وقت التوقيع.
+ */
+export default function RichEditor({ value, onChange, fontSize = 15 }: Props) {
+  const ref = useRef<HTMLDivElement>(null);
+  const lastHtml = useRef<string>("");
+  const savedRange = useRef<Range | null>(null);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (el && value !== lastHtml.current) {
+      el.innerHTML = sanitizeHtml(value);
+      lastHtml.current = value;
+    }
+  }, [value]);
+
+  const emit = () => {
+    const html = ref.current?.innerHTML ?? "";
+    lastHtml.current = html;
+    onChange(html);
+  };
+
+  const saveSelection = () => {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount && ref.current?.contains(sel.anchorNode)) savedRange.current = sel.getRangeAt(0);
+  };
+
+  const restoreSelection = () => {
+    ref.current?.focus();
+    const sel = window.getSelection();
+    if (savedRange.current && sel) {
+      sel.removeAllRanges();
+      sel.addRange(savedRange.current);
+    }
+  };
+
+  const exec = (cmd: string, arg?: string) => {
+    restoreSelection();
+    document.execCommand(cmd, false, arg);
+    emit();
+  };
+
+  const insertVariable = (key: string) => {
+    restoreSelection();
+    document.execCommand("insertText", false, `{{${key}}}`);
+    emit();
+  };
+
+  const tools: Array<[typeof Bold, string, () => void]> = [
+    [Undo2, "تراجع", () => exec("undo")],
+    [Redo2, "إعادة", () => exec("redo")],
+    [Heading2, "عنوان رئيسي", () => exec("formatBlock", "<h2>")],
+    [Heading3, "عنوان فرعي", () => exec("formatBlock", "<h3>")],
+    [Pilcrow, "فقرة", () => exec("formatBlock", "<p>")],
+    [Bold, "عريض", () => exec("bold")],
+    [Italic, "مائل", () => exec("italic")],
+    [Underline, "تسطير", () => exec("underline")],
+    [ListOrdered, "قائمة مرقمة", () => exec("insertOrderedList")],
+    [List, "قائمة نقطية", () => exec("insertUnorderedList")],
+    [AlignRight, "محاذاة لليمين", () => exec("justifyRight")],
+    [AlignCenter, "توسيط", () => exec("justifyCenter")],
+    [AlignLeft, "محاذاة لليسار", () => exec("justifyLeft")],
+    [AlignJustify, "ضبط", () => exec("justifyFull")],
+    [RemoveFormatting, "إزالة التنسيق", () => exec("removeFormat")],
+  ];
+
+  return (
+    <div className="overflow-hidden rounded-xl border border-gray-300 focus-within:border-brand-500 focus-within:ring-4 focus-within:ring-brand-100">
+      <div className="flex flex-wrap items-center gap-0.5 border-b border-gray-200 bg-gray-50 p-1.5">
+        {tools.map(([Icon, title, fn]) => (
+          <button
+            key={title}
+            type="button"
+            title={title}
+            aria-label={title}
+            className="rounded-lg p-2 text-gray-600 hover:bg-white hover:text-gray-900"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={fn}
+          >
+            <Icon className="size-4" />
+          </button>
+        ))}
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-gray-200 bg-gold-100/40 px-2 py-2">
+        <span className="text-xs font-semibold text-gold-700">إدراج متغير:</span>
+        {[...CONTRACT_VARIABLES, { key: "التوقيع", label: "موضع التوقيع" }].map((v) => (
+          <button
+            key={v.key}
+            type="button"
+            title={v.label}
+            className="rounded-md border border-gold-300 bg-white px-2 py-0.5 text-xs font-medium text-gold-700 hover:bg-gold-100"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => insertVariable(v.key)}
+          >
+            {`{{${v.key}}}`}
+          </button>
+        ))}
+      </div>
+      <div
+        ref={ref}
+        dir="rtl"
+        contentEditable
+        suppressContentEditableWarning
+        className="rich-content min-h-[420px] bg-white px-5 py-4 text-gray-900 outline-none"
+        style={{ fontSize }}
+        onInput={emit}
+        onBlur={() => {
+          saveSelection();
+          emit();
+        }}
+        onKeyUp={saveSelection}
+        onMouseUp={saveSelection}
+        onPaste={(e) => {
+          // لصق نص منسق بشكل آمن
+          const html = e.clipboardData.getData("text/html");
+          if (html) {
+            e.preventDefault();
+            document.execCommand("insertHTML", false, sanitizeHtml(html));
+            emit();
+          }
+        }}
+      />
+    </div>
+  );
+}
