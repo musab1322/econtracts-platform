@@ -60,6 +60,8 @@ export interface EmployeeStatusRow {
   national_id: string;
   phone: string | null;
   email: string | null;
+  national_address?: string | null;
+  approval_status?: "approved" | "pending" | null;
   role_id: string | null;
   role_name: string | null;
   folder_name: string | null;
@@ -87,6 +89,8 @@ export interface ContractRow {
   national_id: string;
   phone: string;
   email?: string | null;
+  national_address?: string | null;
+  approval_status?: "approved" | "pending";
   signature_path?: string | null;
   role_name: string;
   folder_name: string;

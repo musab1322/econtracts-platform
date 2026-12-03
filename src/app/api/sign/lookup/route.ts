@@ -14,7 +14,7 @@ export async function POST(req: Request) {
     const settings = await loadSettings();
     const cc = settings.default_country_code;
 
-    let query = sb.from("employees").select("id,full_name,national_id,phone,email,role_id");
+    let query = sb.from("employees").select("id,full_name,national_id,phone,email,role_id,national_address");
     let byToken = false;
     if (body.token && isUuid(body.token)) {
       query = query.eq("invite_token", body.token);
@@ -29,7 +29,7 @@ export async function POST(req: Request) {
 
     const { data: signedRows } = await sb
       .from("contracts")
-      .select("id,signed_at,contract_year,role_name")
+      .select("id,signed_at,contract_year,role_name,approval_status")
       .eq("employee_id", emp.id)
       .eq("status", "signed")
       .order("contract_year", { ascending: false })
@@ -52,10 +52,13 @@ export async function POST(req: Request) {
         // بعد التوقيع لا حاجة لإظهار بيانات التواصل كاملة
         phone: current ? undefined : displayPhone(emp.phone, cc),
         email: current ? undefined : (emp.email ?? ""),
+        national_address: current ? undefined : (emp.national_address ?? ""),
         name_complete: !validateFullName(emp.full_name),
         phone_masked: maskPhone(emp.phone, cc),
       },
       already_signed: Boolean(current),
+      // عقد من هوية غير مسجلة: موقّع وبانتظار اعتماد الإدارة قبل استلامه
+      approval_pending: current?.approval_status === "pending",
       signed_at: current?.signed_at ?? null,
       signed_role: current?.role_name ?? null,
       last_signed_year: previous?.contract_year ?? null,

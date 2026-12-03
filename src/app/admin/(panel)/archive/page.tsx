@@ -2,7 +2,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Archive,
+  ChevronDown,
   ChevronLeft,
+  Clock,
   Download,
   FileArchive,
   FileText,
@@ -42,8 +44,10 @@ export default function ArchivePage() {
   const { supabase, settings } = useAdmin();
   const [rows, setRows] = useState<ContractRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [year, setYear] = useState<string>(String(settings.contract_year));
+  // شجرة الأرشيف: مجلد لكل سنة، وبداخله مجلد لكل وظيفة
+  const [year, setYear] = useState<number | null>(null);
   const [folder, setFolder] = useState<string | null>(null);
+  const [openYears, setOpenYears] = useState<Set<number>>(() => new Set([settings.contract_year]));
   const [q, setQ] = useState("");
   const [withImages, setWithImages] = useState(false);
   const [zipping, setZipping] = useState<{ done: number; total: number } | null>(null);
@@ -53,15 +57,19 @@ export default function ArchivePage() {
 
   const load = useCallback(async () => {
     try {
-      const data = await fetchAll<ContractRow>((f, t) =>
-        supabase
-          .from("contracts")
-          .select("id,employee_id,role_id,contract_year,status,full_name,national_id,phone,email,role_name,folder_name,file_name,pdf_path,image_path,signature_path,signed_at,whatsapp_status")
-          .eq("status", "signed")
-          .order("folder_name")
-          .order("file_name")
-          .range(f, t),
-      );
+      const cols =
+        "id,employee_id,role_id,contract_year,status,full_name,national_id,phone,email,role_name,folder_name,file_name,pdf_path,image_path,signature_path,signed_at,whatsapp_status";
+      const fetchWith = (c: string) =>
+        fetchAll<ContractRow>((f, t) =>
+          supabase.from("contracts").select(c).eq("status", "signed").order("folder_name").order("file_name").range(f, t) as never,
+        );
+      let data: ContractRow[];
+      try {
+        data = await fetchWith(cols + ",national_address,approval_status");
+      } catch {
+        // قبل تطبيق 006: بدون أعمدة الاعتماد والعنوان
+        data = await fetchWith(cols);
+      }
       setRows(data);
     } catch (e) {
       toast((e as Error).message, "error");
@@ -74,28 +82,50 @@ export default function ArchivePage() {
     void load();
   }, [load]);
 
-  const years = useMemo(() => [...new Set(rows.map((r) => r.contract_year))].sort((a, b) => b - a), [rows]);
-  const inYear = useMemo(() => (year === "all" ? rows : rows.filter((r) => String(r.contract_year) === year)), [rows, year]);
-  const folders = useMemo(() => {
-    const m = new Map<string, number>();
-    inYear.forEach((r) => m.set(r.folder_name, (m.get(r.folder_name) ?? 0) + 1));
-    return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0], "ar"));
-  }, [inYear]);
+  const isPending = (r: ContractRow) => r.approval_status === "pending";
+  /** السنوات (الأحدث أولاً) وبداخل كل سنة مجلدات الوظائف */
+  const tree = useMemo(() => {
+    const m = new Map<number, Map<string, number>>();
+    rows.forEach((r) => {
+      const f = m.get(r.contract_year) ?? new Map<string, number>();
+      f.set(r.folder_name, (f.get(r.folder_name) ?? 0) + 1);
+      m.set(r.contract_year, f);
+    });
+    return [...m.entries()]
+      .sort((a, b) => b[0] - a[0])
+      .map(([y, f]) => ({
+        year: y,
+        count: [...f.values()].reduce((a, b) => a + b, 0),
+        folders: [...f.entries()].sort((a, b) => a[0].localeCompare(b[0], "ar")),
+      }));
+  }, [rows]);
+  const inSel = useMemo(
+    () => rows.filter((r) => (year === null || r.contract_year === year) && (!folder || r.folder_name === folder)),
+    [rows, year, folder],
+  );
   const files = useMemo(() => {
     const t = q.trim();
-    return inYear.filter((r) => (!folder || r.folder_name === folder) && (!t || r.full_name.includes(t) || r.national_id.includes(t)));
-  }, [inYear, folder, q]);
+    return inSel.filter((r) => !t || r.full_name.includes(t) || r.national_id.includes(t));
+  }, [inSel, q]);
+  const pendingCount = useMemo(() => rows.filter(isPending).length, [rows]);
+  const toggleYear = (y: number) =>
+    setOpenYears((s) => {
+      const n = new Set(s);
+      if (n.has(y)) n.delete(y);
+      else n.add(y);
+      return n;
+    });
 
-  /** تصدير ZIP مقسم إلى مجلدات حسب الوظيفة، والملفات بصيغة: [الاسم] - [السنة].pdf */
-  const exportZip = async (subset: ContractRow[], name: string) => {
-    if (!subset.length) return;
+  /** تصدير ZIP: مجلد لكل سنة وبداخله مجلد لكل وظيفة، والملفات بصيغة: [الاسم] - [السنة].pdf (العقود غير المعتمدة لا تُصدَّر) */
+  const exportZip = async (all: ContractRow[], name: string) => {
+    const subset = all.filter((r) => !isPending(r));
+    if (!subset.length) return toast("لا توجد عقود معتمدة للتصدير", "error");
     const { default: JSZip } = await import("jszip");
     const zip = new JSZip();
     const used = new Set<string>();
     const items: Array<{ path: string; zipPath: string }> = [];
     subset.forEach((r) => {
-      const multiYear = year === "all";
-      const dir = safeFileName(r.folder_name) + (multiYear ? `/${r.contract_year}` : "");
+      const dir = `${r.contract_year}/${safeFileName(r.folder_name)}`;
       let base = `${dir}/${safeFileName(r.file_name)}`;
       if (used.has(base)) base = `${base} (${r.national_id.slice(-4)})`;
       used.add(base);
@@ -186,18 +216,17 @@ export default function ArchivePage() {
     setRows((x) => x.filter((c) => c.id !== r.id));
   };
 
-  const zipLabel = year === "all" ? "جميع السنوات" : year;
 
   return (
     <div>
       <PageHeader
         title="أرشيف العقود الموقعة"
-        subtitle="تصنيف تلقائي في مجلدات حسب الوظيفة، والتسمية: [اسم الموظف] - [سنة العقد]"
+        subtitle="مجلد لكل سنة، وبداخله مجلد لكل وظيفة، والتسمية: [اسم الموظف] - [سنة العقد]"
         actions={
           <button
             className="btn-gold"
-            disabled={!inYear.length || Boolean(zipping)}
-            onClick={() => exportZip(inYear, `عقود ${settings.org_name} - ${zipLabel}`)}
+            disabled={!rows.length || Boolean(zipping)}
+            onClick={() => exportZip(rows, `عقود ${settings.org_name} - جميع السنوات`)}
           >
             {zipping ? <Loader2 className="size-4 animate-spin" /> : <FileArchive className="size-4" />}
             {zipping ? `جارٍ التصدير ${zipping.done}/${zipping.total}` : "تصدير جميع العقود (ZIP)"}
@@ -206,15 +235,11 @@ export default function ArchivePage() {
       />
 
       <div className="card mb-4 flex flex-wrap items-center gap-3 p-3">
-        <select className="input w-auto" value={year} onChange={(e) => setYear(e.target.value)}>
-          {!years.includes(settings.contract_year) && <option value={settings.contract_year}>{settings.contract_year}</option>}
-          {years.map((y) => (
-            <option key={y} value={y}>
-              {y}
-            </option>
-          ))}
-          <option value="all">كل السنوات</option>
-        </select>
+        {pendingCount > 0 && (
+          <a href="/admin/requests" className="badge inline-flex items-center gap-1 bg-amber-50 px-3 py-1.5 text-amber-800">
+            <Clock className="size-3.5" /> {pendingCount} عقد بانتظار الاعتماد
+          </a>
+        )}
         <label className="flex items-center gap-2 text-sm text-gray-700">
           <input type="checkbox" className="size-4 accent-brand-600" checked={withImages} onChange={(e) => setWithImages(e.target.checked)} />
           تضمين الصور عالية الدقة في ملف ZIP
@@ -227,47 +252,114 @@ export default function ArchivePage() {
         </div>
       ) : (
         <div className="grid gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
-          {/* المجلدات */}
+          {/* المجلدات: السنوات ثم الوظائف */}
           <div className="card h-fit p-2">
             <button
-              className={cn("flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-sm", !folder ? "bg-brand-50 font-semibold text-brand-800" : "hover:bg-gray-50")}
-              onClick={() => setFolder(null)}
+              className={cn(
+                "flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-sm",
+                year === null ? "bg-brand-50 font-semibold text-brand-800" : "hover:bg-gray-50",
+              )}
+              onClick={() => {
+                setYear(null);
+                setFolder(null);
+              }}
             >
               <Archive className="size-5 text-brand-600" />
-              <span className="flex-1 text-right">كل المجلدات</span>
-              <span className="text-xs text-gray-500">{inYear.length}</span>
+              <span className="flex-1 text-right">كل السنوات</span>
+              <span className="text-xs text-gray-500">{rows.length}</span>
             </button>
-            {folders.map(([name, count]) => (
-              <div key={name} className="group flex items-center">
-                <button
-                  className={cn(
-                    "flex flex-1 items-center gap-2 rounded-xl px-3 py-2.5 text-sm",
-                    folder === name ? "bg-brand-50 font-semibold text-brand-800" : "hover:bg-gray-50",
+            {tree.map((t) => {
+              const open = openYears.has(t.year);
+              const yearSel = year === t.year && !folder;
+              return (
+                <div key={t.year}>
+                  <div className="flex items-center">
+                    <button
+                      className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100"
+                      aria-label={open ? "طي" : "توسيع"}
+                      onClick={() => toggleYear(t.year)}
+                    >
+                      {open ? <ChevronDown className="size-4" /> : <ChevronLeft className="size-4" />}
+                    </button>
+                    <button
+                      className={cn(
+                        "flex flex-1 items-center gap-2 rounded-xl px-2 py-2.5 text-sm",
+                        yearSel ? "bg-brand-50 font-semibold text-brand-800" : "hover:bg-gray-50",
+                      )}
+                      onClick={() => {
+                        setYear(t.year);
+                        setFolder(null);
+                        setOpenYears((s) => new Set(s).add(t.year));
+                      }}
+                    >
+                      {open ? <FolderOpen className="size-5 text-brand-600" /> : <Folder className="size-5 text-brand-600" />}
+                      <span className="flex-1 text-right font-semibold tabular-nums">{t.year}</span>
+                      <span className="text-xs text-gray-500">{t.count}</span>
+                    </button>
+                    <button
+                      className="rounded-lg p-2 text-gray-400 hover:bg-gray-100 hover:text-gray-700"
+                      title={`تصدير عقود ${t.year}`}
+                      disabled={Boolean(zipping)}
+                      onClick={() => exportZip(rows.filter((r) => r.contract_year === t.year), `عقود ${settings.org_name} - ${t.year}`)}
+                    >
+                      <Download className="size-4" />
+                    </button>
+                  </div>
+                  {open && (
+                    <div className="mr-5 border-r border-gray-100 pr-1">
+                      {t.folders.map(([name, count]) => (
+                        <div key={name} className="flex items-center">
+                          <button
+                            className={cn(
+                              "flex flex-1 items-center gap-2 rounded-xl px-3 py-2 text-sm",
+                              year === t.year && folder === name ? "bg-brand-50 font-semibold text-brand-800" : "hover:bg-gray-50",
+                            )}
+                            onClick={() => {
+                              setYear(t.year);
+                              setFolder(name);
+                            }}
+                          >
+                            {year === t.year && folder === name ? (
+                              <FolderOpen className="size-4 text-gold-500" />
+                            ) : (
+                              <Folder className="size-4 text-gold-500" />
+                            )}
+                            <span className="flex-1 truncate text-right">{name}</span>
+                            <span className="text-xs text-gray-500">{count}</span>
+                          </button>
+                          <button
+                            className="rounded-lg p-2 text-gray-400 hover:bg-gray-100 hover:text-gray-700"
+                            title="تصدير هذا المجلد"
+                            disabled={Boolean(zipping)}
+                            onClick={() =>
+                              exportZip(
+                                rows.filter((r) => r.contract_year === t.year && r.folder_name === name),
+                                `${name} - ${t.year}`,
+                              )
+                            }
+                          >
+                            <Download className="size-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
                   )}
-                  onClick={() => setFolder(name)}
-                >
-                  {folder === name ? <FolderOpen className="size-5 text-gold-500" /> : <Folder className="size-5 text-gold-500" />}
-                  <span className="flex-1 truncate text-right">مجلد {name}</span>
-                  <span className="text-xs text-gray-500">{count}</span>
-                </button>
-                <button
-                  className="rounded-lg p-2 text-gray-400 hover:bg-gray-100 hover:text-gray-700"
-                  title="تصدير هذا المجلد"
-                  disabled={Boolean(zipping)}
-                  onClick={() => exportZip(inYear.filter((r) => r.folder_name === name), `${name} - ${zipLabel}`)}
-                >
-                  <Download className="size-4" />
-                </button>
-              </div>
-            ))}
-            {!folders.length && <p className="p-4 text-center text-xs text-gray-500">لا توجد عقود موقعة</p>}
+                </div>
+              );
+            })}
+            {!tree.length && <p className="p-4 text-center text-xs text-gray-500">لا توجد عقود موقعة</p>}
           </div>
 
           {/* الملفات */}
           <div className="card overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 p-3">
               <p className="flex items-center gap-1 px-1 text-sm font-semibold text-gray-700">
-                الأرشيف <ChevronLeft className="size-4 text-gray-400" /> {folder ? `مجلد ${folder}` : "الكل"}
+                الأرشيف <ChevronLeft className="size-4 text-gray-400" /> {year ?? "الكل"}
+                {folder && (
+                  <>
+                    <ChevronLeft className="size-4 text-gray-400" /> {folder}
+                  </>
+                )}
                 <span className="mr-1 text-xs font-normal text-gray-400">({files.length})</span>
               </p>
               <div className="relative w-full sm:w-64">
@@ -282,9 +374,16 @@ export default function ArchivePage() {
                     <FileText className="size-5 text-red-600" />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <p className="truncate font-medium text-gray-900">{r.file_name}.pdf</p>
+                    <p className="truncate font-medium text-gray-900">
+                      {r.file_name}.pdf
+                      {isPending(r) && (
+                        <span className="badge mr-2 inline-flex items-center gap-1 bg-amber-50 align-middle text-[11px] text-amber-800">
+                          <Clock className="size-3" /> بانتظار الاعتماد
+                        </span>
+                      )}
+                    </p>
                     <p className="text-xs text-gray-500">
-                      {r.folder_name} · {formatDateTime(r.signed_at)}
+                      {r.contract_year} / {r.folder_name} · {formatDateTime(r.signed_at)}
                     </p>
                   </div>
                   <div className="flex gap-1.5">

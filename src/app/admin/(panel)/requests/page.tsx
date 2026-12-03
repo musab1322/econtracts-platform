@@ -1,10 +1,10 @@
 "use client";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Check, ClipboardEdit, Link2, Loader2, X } from "lucide-react";
+import { ArrowLeft, Check, ClipboardEdit, FileText, Link2, Loader2, UserPlus, X } from "lucide-react";
 import { PageHeader, useAdmin } from "@/components/admin/AdminShell";
 import { confirmDialog } from "@/components/admin/confirm";
 import { toast } from "@/components/admin/toast";
-import { approveEditRequest, rejectEditRequest } from "@/lib/admin-actions";
+import { approveEditRequest, approvePendingContract, openSigned, rejectEditRequest, rejectPendingContract } from "@/lib/admin-actions";
 import { cn, displayPhone, formatDateTime } from "@/lib/utils";
 
 interface Req {
@@ -22,6 +22,21 @@ interface Req {
   employees: { national_id: string } | null;
 }
 
+interface PendingContract {
+  id: string;
+  full_name: string;
+  national_id: string;
+  phone: string;
+  email: string | null;
+  national_address: string | null;
+  role_name: string;
+  contract_year: number;
+  status: string;
+  signed_at: string | null;
+  created_at: string;
+  pdf_path: string | null;
+}
+
 const FIELDS: Array<[keyof Req["new_data"], string]> = [
   ["full_name", "الاسم"],
   ["phone", "الجوال"],
@@ -33,7 +48,9 @@ export default function RequestsPage() {
   const cc = settings.default_country_code;
   const [rows, setRows] = useState<Req[]>([]);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<"pending" | "done">("pending");
+  const [tab, setTab] = useState<"contracts" | "pending" | "done">("pending");
+  const [contracts, setContracts] = useState<PendingContract[]>([]);
+  const [tabChosen, setTabChosen] = useState(false);
   const [busy, setBusy] = useState<{ id: string; step: string } | null>(null);
   const [rejecting, setRejecting] = useState<{ id: string; reason: string } | null>(null);
 
@@ -45,6 +62,16 @@ export default function RequestsPage() {
       .limit(500);
     if (error) toast(/edit_requests/.test(error.message) ? "شغّل ملف التحديث 005_edit_requests.sql في Supabase لتفعيل طلبات التعديل" : error.message, "error");
     setRows((data as Req[]) ?? []);
+    const pc = await supabase
+      .from("contracts")
+      .select("id,full_name,national_id,phone,email,national_address,role_name,contract_year,status,signed_at,created_at,pdf_path")
+      .eq("approval_status", "pending")
+      .eq("status", "signed")
+      .order("signed_at", { ascending: false })
+      .limit(500);
+    if (pc.error && /approval_status/.test(pc.error.message))
+      toast("شغّل ملف التحديث 006_address_approval.sql في Supabase لتفعيل اعتماد العقود", "error");
+    setContracts((pc.data as PendingContract[]) ?? []);
     setLoading(false);
   }, [supabase]);
 
@@ -53,6 +80,7 @@ export default function RequestsPage() {
     const ch = supabase
       .channel("edit-requests")
       .on("postgres_changes", { event: "*", schema: "public", table: "edit_requests" }, () => void load())
+      .on("postgres_changes", { event: "*", schema: "public", table: "contracts" }, () => void load())
       .subscribe();
     return () => {
       void supabase.removeChannel(ch);
@@ -61,7 +89,66 @@ export default function RequestsPage() {
 
   const pending = useMemo(() => rows.filter((r) => r.status === "pending"), [rows]);
   const done = useMemo(() => rows.filter((r) => r.status !== "pending"), [rows]);
-  const list = tab === "pending" ? pending : done;
+  const list = tab === "pending" ? pending : tab === "done" ? done : [];
+
+  // افتح تبويب العقود تلقائياً إن وُجدت عقود بانتظار الاعتماد ولا توجد طلبات تعديل
+  useEffect(() => {
+    if (loading || tabChosen) return;
+    if (contracts.length && !pending.length) setTab("contracts");
+  }, [loading, tabChosen, contracts.length, pending.length]);
+
+  const approveContract = async (c: PendingContract) => {
+    const ok = await confirmDialog({
+      title: "تأكيد اعتماد العقد",
+      message: (
+        <>
+          سيُعتمد عقد <b>{c.full_name}</b> (هوية <span className="tabular-nums">{c.national_id}</span>) لوظيفة {c.role_name}، ويُضاف للأرشيف
+          ويُرسل له العقد عبر واتساب.
+        </>
+      ),
+      confirmText: "نعم، اعتمد وأرسل",
+    });
+    if (!ok) return;
+    try {
+      setBusy({ id: c.id, step: "جارٍ الاعتماد والإرسال…" });
+      const r = await approvePendingContract(settings, c.id);
+      toast(r?.status === "sent" ? "تم اعتماد العقد وإرساله للموظف" : "تم اعتماد العقد", "success");
+      await load();
+    } catch (e) {
+      toast((e as Error).message, "error");
+      await load();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const rejectContract = async () => {
+    if (!rejecting) return;
+    const c = contracts.find((x) => x.id === rejecting.id);
+    const ok = await confirmDialog({
+      title: "تأكيد رفض العقد",
+      message: (
+        <>
+          سيُحذف عقد <b>{c?.full_name}</b> وملفاته نهائياً، وتُرسل له رسالة بعدم الاعتماد. لا يمكن التراجع عن هذا الإجراء.
+        </>
+      ),
+      confirmText: "نعم، ارفض واحذف",
+      danger: true,
+    });
+    if (!ok) return;
+    const { id, reason } = rejecting;
+    setRejecting(null);
+    try {
+      setBusy({ id, step: "جارٍ الرفض…" });
+      await rejectPendingContract(settings, id, reason);
+      toast("تم رفض العقد وحذفه");
+      await load();
+    } catch (e) {
+      toast((e as Error).message, "error");
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const fmt = (k: string, v: string | null | undefined) => (k === "phone" ? displayPhone(v ?? "", cc) : v ?? "") || "—";
 
@@ -121,19 +208,23 @@ export default function RequestsPage() {
   return (
     <div className="max-w-4xl">
       <PageHeader
-        title="طلبات تعديل البيانات"
-        subtitle="طلبات الموظفين الموقّعين لتصحيح بياناتهم. عند الاعتماد يُحدَّث السجل وملف العقد وتصل للموظف رسالة."
+        title="الطلبات"
+        subtitle="عقود الهويات غير المسجلة بانتظار الاعتماد، وطلبات الموظفين الموقّعين لتصحيح بياناتهم."
       />
-      <div className="mb-3 flex gap-2">
+      <div className="mb-3 flex flex-wrap gap-2">
         {(
           [
-            ["pending", `بانتظار الاعتماد (${pending.length})`],
+            ["contracts", `عقود بانتظار الاعتماد (${contracts.length})`],
+            ["pending", `طلبات التعديل (${pending.length})`],
             ["done", `السجل (${done.length})`],
           ] as const
         ).map(([k, label]) => (
           <button
             key={k}
-            onClick={() => setTab(k)}
+            onClick={() => {
+              setTab(k);
+              setTabChosen(true);
+            }}
             className={cn("rounded-xl px-4 py-2 text-sm font-semibold", tab === k ? "bg-brand-600 text-white" : "bg-white text-gray-600 ring-1 ring-gray-200")}
           >
             {label}
@@ -144,6 +235,85 @@ export default function RequestsPage() {
       {loading ? (
         <div className="flex justify-center p-10">
           <Loader2 className="size-6 animate-spin text-gray-400" />
+        </div>
+      ) : tab === "contracts" ? (
+        <div className="space-y-3">
+          {contracts.map((c) => (
+            <div key={c.id} className="card p-4">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <p className="font-bold text-gray-900">{c.full_name}</p>
+                  <p className="text-xs text-gray-500">
+                    الهوية <span className="tabular-nums">{c.national_id}</span> · وقّع {formatDateTime(c.signed_at ?? c.created_at)}
+                  </p>
+                </div>
+                <span className="badge inline-flex items-center gap-1 bg-amber-50 text-amber-800">
+                  <UserPlus className="size-3" /> هوية غير مسجلة
+                </span>
+              </div>
+              <div className="mt-3 grid gap-x-4 gap-y-1 rounded-xl border border-gray-100 bg-gray-50/50 p-3 text-sm sm:grid-cols-2">
+                <p>
+                  <span className="text-xs text-gray-500">الوظيفة: </span>
+                  {c.role_name} ({c.contract_year})
+                </p>
+                <p>
+                  <span className="text-xs text-gray-500">الجوال: </span>
+                  <span dir="ltr">{displayPhone(c.phone, cc)}</span>
+                </p>
+                <p>
+                  <span className="text-xs text-gray-500">البريد: </span>
+                  <span dir="ltr">{c.email || "—"}</span>
+                </p>
+                <p>
+                  <span className="text-xs text-gray-500">العنوان الوطني: </span>
+                  <span dir="ltr">{c.national_address || "—"}</span>
+                </p>
+              </div>
+              {busy?.id === c.id ? (
+                <p className="mt-3 flex items-center gap-2 text-sm text-gray-600">
+                  <Loader2 className="size-4 animate-spin" /> {busy.step}
+                </p>
+              ) : rejecting?.id === c.id ? (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <input
+                    className="input flex-1"
+                    placeholder="سبب الرفض (اختياري، يصل للموظف)"
+                    value={rejecting.reason}
+                    onChange={(e) => setRejecting({ id: c.id, reason: e.target.value })}
+                  />
+                  <button className="btn bg-red-600 text-white hover:bg-red-700" onClick={rejectContract}>
+                    رفض
+                  </button>
+                  <button className="btn-ghost" onClick={() => setRejecting(null)}>
+                    إلغاء
+                  </button>
+                </div>
+              ) : (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button className="btn-primary" onClick={() => approveContract(c)} disabled={Boolean(busy)}>
+                    <Check className="size-4" /> اعتماد وإرسال العقد
+                  </button>
+                  {c.pdf_path && (
+                    <button
+                      className="btn-outline"
+                      onClick={() => openSigned(supabase, c.pdf_path!).catch((e) => toast((e as Error).message, "error"))}
+                    >
+                      <FileText className="size-4" /> عرض العقد
+                    </button>
+                  )}
+                  <button className="btn-outline text-red-600" onClick={() => setRejecting({ id: c.id, reason: "" })} disabled={Boolean(busy)}>
+                    <X className="size-4" /> رفض
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
+          {!contracts.length && (
+            <div className="card flex flex-col items-center gap-2 p-10 text-center text-sm text-gray-500">
+              <UserPlus className="size-8 text-gray-300" />
+              لا توجد عقود بانتظار الاعتماد
+            </div>
+          )}
         </div>
       ) : (
         <div className="space-y-3">

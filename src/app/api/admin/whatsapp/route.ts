@@ -40,7 +40,7 @@ export async function POST(req: Request) {
     if (!isUuid(b.employee_id)) return errorJson("الموظف غير محدد");
     const { data: emp } = await sb
       .from("employees")
-      .select("id,full_name,phone,email,role_id,invite_token,reminders_sent,job_roles(name)")
+      .select("*, job_roles(name)")
       .eq("id", b.employee_id)
       .maybeSingle();
     if (!emp) return errorJson("الموظف غير موجود", 404);

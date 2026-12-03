@@ -27,12 +27,14 @@ import {
   missingFields,
   normalizeEmail,
   normalizeName,
+  normalizeNationalAddress,
   normalizeNationalId,
   normalizePhone,
   slugify,
   validateEmail,
   validateFullName,
   validateNationalId,
+  validateNationalAddress,
   validatePhone,
 } from "@/lib/utils";
 
@@ -42,6 +44,7 @@ interface Employee {
   national_id: string;
   phone: string | null;
   email: string | null;
+  national_address?: string | null;
   role_id: string | null;
   source: string;
   invite_token: string;
@@ -53,6 +56,7 @@ interface ParsedRow {
   national_id: string;
   phone: string;
   email: string;
+  national_address: string;
   role: string;
   role_id: string | null;
   /** أخطاء تمنع استيراد الصف (رقم الهوية فقط) */
@@ -68,6 +72,7 @@ const ALIASES = {
   phone: ["رقم الجوال", "الجوال", "رقم الهاتف", "الهاتف", "الموبايل", "phone", "mobile"],
   email: ["البريد الإلكتروني", "البريد الالكتروني", "البريد", "الإيميل", "الايميل", "ايميل", "email", "e-mail", "mail"],
   role: ["الوظيفة", "المسمى الوظيفي", "المسمى", "role", "job", "position"],
+  address: ["العنوان الوطني المختصر", "العنوان المختصر", "العنوان الوطني", "national address", "short address", "address"],
 };
 
 const normHeader = (s: unknown) =>
@@ -92,7 +97,7 @@ function detectColumns(header: unknown[]): Record<keyof typeof ALIASES, number> 
     }
     return -1;
   };
-  const cols = { name: find(ALIASES.name), nid: find(ALIASES.nid), phone: find(ALIASES.phone), email: find(ALIASES.email), role: find(ALIASES.role) };
+  const cols = { name: find(ALIASES.name), nid: find(ALIASES.nid), phone: find(ALIASES.phone), email: find(ALIASES.email), role: find(ALIASES.role), address: find(ALIASES.address) };
   return cols.name >= 0 && cols.nid >= 0 ? cols : null;
 }
 
@@ -106,6 +111,7 @@ export default function EmployeesPage() {
   const [fileName, setFileName] = useState("");
   const [createRoles, setCreateRoles] = useState(true);
   const [hasEmailCol, setHasEmailCol] = useState(false);
+  const [hasAddressCol, setHasAddressCol] = useState(false);
   const [importing, setImporting] = useState<string | null>(null);
   const [q, setQ] = useState("");
   const [editing, setEditing] = useState<Partial<Employee> | null>(null);
@@ -115,8 +121,15 @@ export default function EmployeesPage() {
     const [r, e] = await Promise.all([
       supabase.from("job_roles").select("*").order("sort_order"),
       fetchAll<Employee>((f, t) =>
-        supabase.from("employees").select("id,full_name,national_id,phone,email,role_id,source,invite_token").order("full_name").range(f, t),
-      ).catch((err: Error) => {
+        supabase.from("employees").select("id,full_name,national_id,phone,email,national_address,role_id,source,invite_token").order("full_name").range(f, t),
+      )
+        .catch(() =>
+          // قبل تطبيق 006 (بدون عمود العنوان الوطني)
+          fetchAll<Employee>((f, t) =>
+            supabase.from("employees").select("id,full_name,national_id,phone,email,role_id,source,invite_token").order("full_name").range(f, t),
+          ),
+        )
+        .catch((err: Error) => {
         toast("تعذر تحميل الموظفين: " + err.message, "error");
         return [] as Employee[];
       }),
@@ -136,10 +149,10 @@ export default function EmployeesPage() {
   const downloadTemplate = async () => {
     const XLSX = await import("xlsx");
     const ws = XLSX.utils.aoa_to_sheet([
-      ["الاسم", "رقم الهوية", "رقم الجوال", "البريد الإلكتروني", "الوظيفة"],
-      ["أحمد محمد عبدالله العلي", "1012345672", "0501234567", "ahmad@example.com", roles[0]?.name ?? "معلم"],
+      ["الاسم", "رقم الهوية", "رقم الجوال", "البريد الإلكتروني", "الوظيفة", "العنوان الوطني المختصر"],
+      ["أحمد محمد عبدالله العلي", "1012345672", "0501234567", "ahmad@example.com", roles[0]?.name ?? "معلم", "RRRD2929"],
     ]);
-    ws["!cols"] = [{ wch: 30 }, { wch: 15 }, { wch: 15 }, { wch: 26 }, { wch: 15 }];
+    ws["!cols"] = [{ wch: 30 }, { wch: 15 }, { wch: 15 }, { wch: 26 }, { wch: 15 }, { wch: 22 }];
     const wb = XLSX.utils.book_new();
     wb.Workbook = { Views: [{ RTL: true }] };
     XLSX.utils.book_append_sheet(wb, ws, "الموظفون");
@@ -157,7 +170,7 @@ export default function EmployeesPage() {
       let cols = headerIdx >= 0 ? detectColumns(raw[headerIdx] as unknown[])! : null;
       if (!cols) {
         // بدون صف عناوين: الترتيب الافتراضي (الاسم، الهوية، الجوال، الوظيفة)
-        cols = { name: 0, nid: 1, phone: 2, email: -1, role: 3 };
+        cols = { name: 0, nid: 1, phone: 2, email: -1, role: 3, address: -1 };
         headerIdx = -1;
       }
       const roleMap = new Map(roles.map((r) => [normRole(r.name), r]));
@@ -171,6 +184,7 @@ export default function EmployeesPage() {
         const phone = normalizePhone(get(cols!.phone), cc);
         const role = normalizeName(get(cols!.role));
         const email = normalizeEmail(get(cols!.email));
+        const national_address = normalizeNationalAddress(get(cols!.address));
         if (!full_name && !national_id && !phone) return;
         // الصف لا يُرفض إلا إذا كان رقم الهوية مفقوداً أو غير صحيح؛ أي نقص آخر يُستورد مع تنبيه
         const errors: string[] = [];
@@ -187,6 +201,9 @@ export default function EmployeesPage() {
         const emailOk = email && !validateEmail(email);
         if (!email) warnings.push("البريد ناقص");
         else if (!emailOk) warnings.push("البريد غير صحيح (لن يُحفظ)");
+        const addressOk = national_address && !validateNationalAddress(national_address);
+        if (!national_address) warnings.push("العنوان الوطني ناقص");
+        else if (!addressOk) warnings.push("العنوان الوطني غير صحيح (لن يُحفظ)");
         const match = role ? roleMap.get(normRole(role)) : undefined;
         const newRole = Boolean(role && !match);
         if (!role) warnings.push("الوظيفة ناقصة");
@@ -196,6 +213,7 @@ export default function EmployeesPage() {
           national_id,
           phone: phoneOk ? phone : "",
           email: emailOk ? email : "",
+          national_address: addressOk ? national_address : "",
           role,
           role_id: match?.id ?? null,
           errors,
@@ -204,6 +222,7 @@ export default function EmployeesPage() {
         });
       });
       setHasEmailCol(cols.email >= 0);
+      setHasAddressCol(cols.address >= 0);
       setParsed(rows);
       if (!rows.length) toast("لم يتم العثور على بيانات في الملف", "error");
     } catch (e) {
@@ -265,6 +284,7 @@ export default function EmployeesPage() {
             national_id: r.national_id,
             phone: r.phone || old?.phone || null,
             email: r.email || old?.email || null,
+            ...(hasAddressCol ? { national_address: r.national_address || old?.national_address || null } : {}),
             role_id: (r.role && roleIdByName.get(normRole(r.role))) || old?.role_id || null,
             source: old?.source ?? "import",
           };
@@ -299,16 +319,26 @@ export default function EmployeesPage() {
     const national_id = normalizeNationalId(editing.national_id ?? "");
     const phone = normalizePhone(editing.phone ?? "", cc);
     const email = normalizeEmail(editing.email ?? "");
+    const national_address = normalizeNationalAddress(editing.national_address ?? "");
     // الهوية فقط إلزامية؛ الخانات الفارغة مسموحة (تظهر كبيانات ناقصة)، أما القيمة المكتوبة فيجب أن تكون صحيحة
     const err =
       validateNationalId(national_id, settings.strict_id_validation) ||
       (phone && validatePhone(phone)) ||
-      (email && validateEmail(email));
+      (email && validateEmail(email)) ||
+      (national_address && validateNationalAddress(national_address));
     if (err) {
       toast(err, "error");
       return;
     }
-    const payload = { full_name, national_id, phone: phone || null, email: email || null, role_id: editing.role_id || null };
+    const payload = {
+      full_name,
+      national_id,
+      phone: phone || null,
+      email: email || null,
+      // يُرسل فقط إن وُجدت قيمة (حتى لا يفشل الحفظ قبل تطبيق 006)
+      ...(national_address || editing.national_address != null ? { national_address: national_address || null } : {}),
+      role_id: editing.role_id || null,
+    };
     const missing = missingFields(payload);
     if (
       editing.id &&
@@ -425,7 +455,7 @@ export default function EmployeesPage() {
           <div>
             <h2 className="font-bold text-gray-900">رفع ملف إكسل (Excel/CSV)</h2>
             <p className="mt-1 text-sm text-gray-500">
-              الأعمدة: <b>الاسم الثلاثي</b>، <b>رقم الهوية</b>، <b>رقم الجوال</b>، <b>البريد الإلكتروني</b>، <b>الوظيفة</b>. رقم الهوية فقط إلزامي، والبيانات الناقصة تُستورد وتظهر بعلامة لإكمالها. الموظفون الموجودون مسبقاً تُحدَّث بياناتهم دون مسح ما هو محفوظ.
+              الأعمدة: <b>الاسم الثلاثي</b>، <b>رقم الهوية</b>، <b>رقم الجوال</b>، <b>البريد الإلكتروني</b>، <b>الوظيفة</b>، <b>العنوان الوطني المختصر</b>. رقم الهوية فقط إلزامي، والبيانات الناقصة تُستورد وتظهر بعلامة لإكمالها. الموظفون الموجودون مسبقاً تُحدَّث بياناتهم دون مسح ما هو محفوظ.
             </p>
           </div>
           <button className="btn-outline" onClick={downloadTemplate}>
@@ -481,6 +511,7 @@ export default function EmployeesPage() {
                     <th className="px-3 py-2 text-right">الهوية</th>
                     <th className="px-3 py-2 text-right">الجوال</th>
                     {hasEmailCol && <th className="px-3 py-2 text-right">البريد</th>}
+                    {hasAddressCol && <th className="px-3 py-2 text-right">العنوان</th>}
                     <th className="px-3 py-2 text-right">الوظيفة</th>
                     <th className="px-3 py-2 text-right">الحالة</th>
                   </tr>
@@ -497,6 +528,11 @@ export default function EmployeesPage() {
                       {hasEmailCol && (
                         <td className="px-3 py-1.5" dir="ltr" style={{ textAlign: "right" }}>
                           {r.email}
+                        </td>
+                      )}
+                      {hasAddressCol && (
+                        <td className="px-3 py-1.5" dir="ltr" style={{ textAlign: "right" }}>
+                          {r.national_address}
                         </td>
                       )}
                       <td className="px-3 py-1.5">
@@ -592,6 +628,11 @@ export default function EmployeesPage() {
                         <span dir="ltr">{e.email}</span> ·{" "}
                       </>
                     )}
+                    {e.national_address && (
+                      <>
+                        <span dir="ltr">{e.national_address}</span> ·{" "}
+                      </>
+                    )}
                     {roleById.get(e.role_id ?? "")?.name ?? "بدون وظيفة"}
                     {e.source === "self" && <span className="mr-1 text-amber-600">(سجّل ذاتياً)</span>}
                   </p>
@@ -651,6 +692,17 @@ export default function EmployeesPage() {
             <div>
               <label className="label">البريد الإلكتروني</label>
               <input className="input" dir="ltr" type="email" inputMode="email" placeholder="name@example.com" value={editing.email ?? ""} onChange={(e) => setEditing({ ...editing, email: e.target.value })} />
+            </div>
+            <div>
+              <label className="label">العنوان الوطني المختصر</label>
+              <input
+                className="input uppercase tracking-widest"
+                dir="ltr"
+                maxLength={9}
+                placeholder="RRRD2929"
+                value={editing.national_address ?? ""}
+                onChange={(e) => setEditing({ ...editing, national_address: normalizeNationalAddress(e.target.value).slice(0, 8) })}
+              />
             </div>
             <div>
               <label className="label">الوظيفة</label>

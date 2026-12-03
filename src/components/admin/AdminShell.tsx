@@ -41,7 +41,7 @@ const NAV = [
   { href: "/admin/employees", label: "الموظفون", icon: Users },
   { href: "/admin/roles", label: "الوظائف والعقود", icon: Briefcase },
   { href: "/admin/archive", label: "الأرشيف", icon: Archive },
-  { href: "/admin/requests", label: "طلبات التعديل", icon: ClipboardEdit },
+  { href: "/admin/requests", label: "الطلبات", icon: ClipboardEdit },
   { href: "/admin/settings", label: "الإعدادات", icon: Settings },
 ];
 
@@ -59,13 +59,17 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
     if (state !== "ready" || !ctx) return;
     const sb = ctx.supabase;
     const count = async () => {
-      const { count: n, error } = await sb.from("edit_requests").select("id", { count: "exact", head: true }).eq("status", "pending");
-      if (!error) setPendingEdits(n ?? 0);
+      const [edits, contracts] = await Promise.all([
+        sb.from("edit_requests").select("id", { count: "exact", head: true }).eq("status", "pending"),
+        sb.from("contracts").select("id", { count: "exact", head: true }).eq("approval_status", "pending").eq("status", "signed"),
+      ]);
+      setPendingEdits((edits.error ? 0 : edits.count ?? 0) + (contracts.error ? 0 : contracts.count ?? 0));
     };
     void count();
     const ch = sb
       .channel("edit-requests-badge")
       .on("postgres_changes", { event: "*", schema: "public", table: "edit_requests" }, () => void count())
+      .on("postgres_changes", { event: "*", schema: "public", table: "contracts" }, () => void count())
       .subscribe();
     return () => {
       void sb.removeChannel(ch);
@@ -104,6 +108,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
           ["002_email_signature.sql", supabase.from("contracts").select("email").limit(1)],
           ["003_logo.sql", supabase.from("app_settings").select("logo_path").limit(1)],
           ["005_edit_requests.sql", supabase.from("edit_requests").select("id").limit(1)],
+          ["006_address_approval.sql", supabase.from("contracts").select("approval_status,national_address").limit(1)],
         ];
         const missing: string[] = [];
         for (const [file, q] of checks) {

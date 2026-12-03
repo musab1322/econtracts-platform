@@ -24,6 +24,7 @@ export interface EmployeeInfo {
   nationalId: string;
   phone: string;
   email?: string;
+  nationalAddress?: string;
   role: string;
   date: string;
 }
@@ -134,6 +135,7 @@ export function buildContractHtml(input: RenderInput): string {
           ${row("رقم الهوية / الإقامة", employee.nationalId)}
           ${row("رقم الجوال", employee.phone)}
           ${employee.email ? row("البريد الإلكتروني", employee.email) : ""}
+          ${employee.nationalAddress ? row("العنوان الوطني المختصر", employee.nationalAddress) : ""}
           ${row("الوظيفة", employee.role)}
           ${row("تاريخ التوقيع", employee.date)}
           ${
@@ -356,6 +358,7 @@ function drawSignatureBox(
       `الاسم: ${employee.name}`,
       `الهوية: ${employee.nationalId}   الجوال: ${employee.phone}`,
       ...(employee.email ? [`البريد: ${employee.email}`] : []),
+      ...(employee.nationalAddress ? [`العنوان الوطني: ${employee.nationalAddress}`] : []),
       `الوظيفة: ${employee.role}   التاريخ: ${employee.date}`,
     ];
     const lineH = Math.min((bh * 0.5) / lines.length, 6 * pxPerMm);

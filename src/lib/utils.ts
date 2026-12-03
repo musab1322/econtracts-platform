@@ -132,6 +132,7 @@ export const CONTRACT_VARIABLES = [
   { key: "الهوية", label: "رقم الهوية" },
   { key: "الجوال", label: "رقم الجوال" },
   { key: "البريد", label: "البريد الإلكتروني" },
+  { key: "العنوان_الوطني", label: "العنوان الوطني المختصر" },
   { key: "الوظيفة", label: "الوظيفة" },
   { key: "التاريخ", label: "التاريخ الميلادي" },
   { key: "التاريخ_الهجري", label: "التاريخ الهجري" },
@@ -191,6 +192,7 @@ export function buildContractVars(p: {
   nationalId: string;
   phone: string;
   email?: string;
+  nationalAddress?: string;
   role: string;
   year: number | string;
   orgName: string;
@@ -203,6 +205,7 @@ export function buildContractVars(p: {
     الهوية: p.nationalId,
     الجوال: displayPhone(p.phone, p.countryCode),
     البريد: p.email ?? "",
+    العنوان_الوطني: p.nationalAddress ?? "",
     الوظيفة: p.role,
     التاريخ: formatGregorian(date),
     التاريخ_الهجري: formatHijri(date),
@@ -230,15 +233,42 @@ export function missingFields(e: {
   phone?: string | null;
   email?: string | null;
   role_id?: string | null;
+  national_address?: string | null;
 }): string[] {
   const out: string[] = [];
   if (!e.full_name?.trim()) out.push("الاسم");
   else if (validateFullName(e.full_name)) out.push("الاسم الثلاثي");
   if (!e.phone || validatePhone(e.phone)) out.push("رقم الجوال");
   if (!e.email || validateEmail(e.email)) out.push("البريد الإلكتروني");
+  if (!e.national_address || validateNationalAddress(e.national_address)) out.push("العنوان الوطني المختصر");
   if (!e.role_id) out.push("الوظيفة");
   return out;
 }
 
 export const COMPLETE_PROFILE_MESSAGE =
   "مرحباً {{الاسم}}، نأمل استكمال بيانات ملفك لدى {{الجهة}} ({{الناقص}}) ثم توقيع عقدك عبر الرابط التالي: {{رابط_التوقيع}}";
+
+/** العنوان الوطني المختصر: 4 أحرف إنجليزية + 4 أرقام (مثال: RRRD2929) */
+export function normalizeNationalAddress(input: string): string {
+  const map: Record<string, string> = { "٠": "0", "١": "1", "٢": "2", "٣": "3", "٤": "4", "٥": "5", "٦": "6", "٧": "7", "٨": "8", "٩": "9" };
+  return (input ?? "")
+    .replace(/[٠-٩]/g, (d) => map[d])
+    .replace(/[\s-]/g, "")
+    .toUpperCase();
+}
+
+export function validateNationalAddress(addr: string): string | null {
+  if (!addr) return "العنوان الوطني المختصر مطلوب";
+  if (!/^[A-Z]{4}\d{4}$/.test(addr)) return "العنوان الوطني المختصر يتكون من 4 أحرف إنجليزية ثم 4 أرقام (مثال: RRRD2929)";
+  return null;
+}
+
+/** رقم إقامة (غير سعودي): رقم الهوية لا يبدأ بـ 1 */
+export function isIqama(nationalId: string): boolean {
+  return Boolean(nationalId) && !nationalId.startsWith("1");
+}
+
+/** وظيفة مخصّصة لغير السعوديين (يُتعرّف عليها من اسمها) */
+export function isNonSaudiRole(name: string | null | undefined): boolean {
+  return /غير\s*سعود/.test(name ?? "");
+}

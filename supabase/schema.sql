@@ -74,6 +74,7 @@ create table if not exists public.employees (
   national_id      text not null unique,
   phone            text,                           -- بصيغة دولية بدون + (مثال 9665XXXXXXXX)، قد يكون ناقصاً ويُستكمل لاحقاً
   email            text,
+  national_address text,                           -- العنوان الوطني المختصر (RRRD2929)
   role_id          uuid references public.job_roles(id) on delete set null,
   invite_token     uuid not null unique default gen_random_uuid(), -- رابط التوقيع الشخصي
   source           text not null default 'import' check (source in ('import', 'manual', 'self')),
@@ -101,6 +102,8 @@ create table if not exists public.contracts (
   national_id        text not null,
   phone              text not null,
   email              text,
+  national_address   text,
+  approval_status    text not null default 'approved' constraint contracts_approval_status_chk check (approval_status in ('approved', 'pending')), -- pending: هوية غير مسجلة بانتظار اعتماد الإدارة
   role_name          text not null,
   folder_name        text not null,               -- مجلد التصنيف: المعلمين
   file_name          text not null,               -- اسم الملف: أحمد محمد العلي - 2026
@@ -194,7 +197,9 @@ select
   c.file_name,
   c.whatsapp_status,
   (c.id is not null) as is_signed,
-  e.email
+  e.email,
+  e.national_address,
+  c.approval_status
 from public.employees e
 left join public.job_roles r on r.id = e.role_id
 left join public.app_settings s on s.id = 1

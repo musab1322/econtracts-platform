@@ -3,12 +3,16 @@ import { getServiceSupabase } from "@/lib/supabase/server";
 import { BUCKET_SIGNED } from "@/lib/types";
 import {
   contractFileName,
+  isIqama,
+  isNonSaudiRole,
   normalizeEmail,
+  normalizeNationalAddress,
   normalizeName,
   normalizeNationalId,
   normalizePhone,
   validateEmail,
   validateFullName,
+  validateNationalAddress,
   validateNationalId,
   validatePhone,
 } from "@/lib/utils";
@@ -18,6 +22,7 @@ interface PrepareBody {
   national_id?: string;
   phone?: string;
   email?: string;
+  national_address?: string;
   role_id?: string;
   token?: string;
   template_version?: string;
@@ -38,6 +43,7 @@ export async function POST(req: Request) {
     const phone = normalizePhone(b.phone ?? "", cc);
     const fullName = normalizeName(b.full_name ?? "");
     const email = normalizeEmail(b.email ?? "");
+    const nationalAddress = normalizeNationalAddress(b.national_address ?? "");
 
     const idErr = validateNationalId(nationalId, settings.strict_id_validation);
     if (idErr) return errorJson(idErr);
@@ -47,13 +53,27 @@ export async function POST(req: Request) {
     if (nameErr) return errorJson(nameErr);
     const emailErr = validateEmail(email);
     if (emailErr) return errorJson(emailErr);
+    const addrErr = validateNationalAddress(nationalAddress);
+    if (addrErr) return errorJson(addrErr);
 
     // --- الموظف ---
     let { data: emp } = await sb
       .from("employees")
-      .select("id,full_name,national_id,phone,role_id,invite_token")
+      .select("id,full_name,national_id,phone,role_id,invite_token,source")
       .eq("national_id", nationalId)
       .maybeSingle();
+
+    // هوية غير مسجلة لدى الإدارة (أو سجّلت ذاتياً ولم يُعتمد لها عقد بعد): العقد يحتاج اعتماد الإدارة
+    let needsApproval = !emp;
+    if (emp && emp.source === "self") {
+      const { count } = await sb
+        .from("contracts")
+        .select("id", { count: "exact", head: true })
+        .eq("employee_id", emp.id)
+        .eq("status", "signed")
+        .eq("approval_status", "approved");
+      needsApproval = !count;
+    }
 
     let roleId: string | undefined = undefined;
     if (emp) {
@@ -82,6 +102,14 @@ export async function POST(req: Request) {
       .eq("id", roleId)
       .maybeSingle();
     if (!role || !role.is_active) return errorJson("الوظيفة غير متاحة");
+    // رقم الإقامة (لا يبدأ بـ 1) لا يختار إلا وظيفة "متطوع غير سعودي"، ما لم تحددها الإدارة مسبقاً
+    const roleChosenByEmployee = !emp?.role_id;
+    if (roleChosenByEmployee && isIqama(nationalId) && !isNonSaudiRole(role.name)) {
+      return errorJson("حاملو رقم الإقامة يمكنهم اختيار وظيفة \"متطوع غير سعودي\" فقط");
+    }
+    if (roleChosenByEmployee && !isIqama(nationalId) && isNonSaudiRole(role.name)) {
+      return errorJson("هذه الوظيفة مخصصة لحاملي رقم الإقامة");
+    }
 
     const { data: template } = await sb
       .from("contract_templates")
@@ -96,14 +124,14 @@ export async function POST(req: Request) {
     if (!emp) {
       const { data: created, error } = await sb
         .from("employees")
-        .insert({ full_name: fullName, national_id: nationalId, phone, email, role_id: role.id, source: "self" })
-        .select("id,full_name,national_id,phone,role_id,invite_token")
+        .insert({ full_name: fullName, national_id: nationalId, phone, email, national_address: nationalAddress, role_id: role.id, source: "self" })
+        .select("id,full_name,national_id,phone,role_id,invite_token,source")
         .single();
       if (error || !created) return errorJson("تعذر تسجيل بيانات الموظف: " + (error?.message ?? ""), 500);
       emp = created;
     } else {
       // حفظ ما عدّله الموظف من بياناته (الاسم، الجوال، البريد) والوظيفة إن لم تكن محددة
-      const patch: Record<string, string> = { email, phone, full_name: fullName };
+      const patch: Record<string, string> = { email, phone, full_name: fullName, national_address: nationalAddress };
       if (!emp.role_id) patch.role_id = role.id;
       const { error: upErr } = await sb.from("employees").update(patch).eq("id", emp.id);
       if (upErr) return errorJson("تعذر تحديث بيانات الموظف: " + upErr.message, 500);
@@ -138,6 +166,8 @@ export async function POST(req: Request) {
         national_id: nationalId,
         phone,
         email,
+        national_address: nationalAddress,
+        approval_status: needsApproval ? "pending" : "approved",
         role_name: role.name,
         folder_name: role.folder_name,
         file_name: fileName,

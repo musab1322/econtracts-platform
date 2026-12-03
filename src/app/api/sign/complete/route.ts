@@ -45,6 +45,12 @@ export async function POST(req: Request) {
       return errorJson("تعذر اعتماد العقد: " + upErr.message, 500);
     }
 
+    // هوية غير مسجلة: لا يُرسل العقد حتى تعتمده الإدارة
+    if (c.approval_status === "pending") {
+      await sb.from("contracts").update({ whatsapp_status: "skipped" }).eq("id", c.id);
+      return json({ ok: true, file_name: c.file_name, pending_approval: true, whatsapp: { status: "pending_approval" } });
+    }
+
     // --- واتساب ---
     const vars = messageVars({
       name: c.full_name,

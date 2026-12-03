@@ -6,6 +6,7 @@ import {
   BadgeCheck,
   CheckCircle2,
   ChevronLeft,
+  Clock,
   Download,
   FileText,
   ImageIcon,
@@ -34,13 +35,17 @@ import {
   cn,
   displayPhone,
   formatGregorian,
+  isIqama,
+  isNonSaudiRole,
   missingFields,
   normalizeEmail,
   normalizeName,
+  normalizeNationalAddress,
   normalizeNationalId,
   normalizePhone,
   validateEmail,
   validateFullName,
+  validateNationalAddress,
   validateNationalId,
   validatePhone,
 } from "@/lib/utils";
@@ -57,10 +62,12 @@ interface LookupResult {
     role_name?: string | null;
     phone?: string;
     email?: string;
+    national_address?: string | null;
     name_complete?: boolean;
     phone_masked: string;
   };
   already_signed?: boolean;
+  approval_pending?: boolean;
   signed_at?: string | null;
   signed_role?: string | null;
   last_signed_year?: number | null;
@@ -71,6 +78,7 @@ interface DoneState {
   pdf: Blob;
   image: Blob;
   whatsapp: { status: string; manual_url?: string };
+  pendingApproval?: boolean;
 }
 
 async function api<T>(url: string, body?: unknown): Promise<T> {
@@ -108,6 +116,7 @@ export default function SignFlow() {
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
+  const [nationalAddress, setNationalAddress] = useState("");
   const [roleId, setRoleId] = useState("");
   const [lookup, setLookup] = useState<LookupResult | null>(null);
   const [lookingUp, setLookingUp] = useState(false);
@@ -148,11 +157,27 @@ export default function SignFlow() {
   const nameLocked = lockBase && Boolean(le?.full_name) && !validateFullName(le?.full_name ?? "");
   const phoneLocked = lockBase && Boolean(le?.phone) && !validatePhone(normalizePhone(le?.phone ?? "", config?.default_country_code ?? "966"));
   const emailLocked = lockBase && Boolean(le?.email) && !validateEmail(normalizeEmail(le?.email ?? ""));
+  const addressLocked =
+    lockBase && Boolean(le?.national_address) && !validateNationalAddress(normalizeNationalAddress(le?.national_address ?? ""));
+  const approvalPending = alreadySigned && Boolean(lookup?.approval_pending);
+  // رقم الإقامة (لا يبدأ بـ 1) يقتصر على وظيفة "متطوع غير سعودي"، والهوية الوطنية تُستبعد منها
+  const idComplete = nationalId.length >= 10;
+  const iqama = idComplete && isIqama(nationalId);
+  const availableRoles = useMemo(() => {
+    const roles = config?.roles ?? [];
+    if (!idComplete) return roles;
+    return roles.filter((r) => (iqama ? isNonSaudiRole(r.name) : !isNonSaudiRole(r.name)));
+  }, [config, idComplete, iqama]);
+  useEffect(() => {
+    if (roleLocked || !roleId || !config) return;
+    if (!availableRoles.some((r) => r.id === roleId)) setRoleId("");
+  }, [availableRoles, roleId, roleLocked, config]);
   const missingInfo = registered && le
     ? missingFields({
         full_name: le.full_name,
         phone: le.phone ? normalizePhone(le.phone, config?.default_country_code ?? "966") : "",
         email: le.email ? normalizeEmail(le.email) : "",
+        national_address: le.national_address ? normalizeNationalAddress(le.national_address) : "",
         role_id: le.role_id,
       })
     : [];
@@ -166,6 +191,7 @@ export default function SignFlow() {
     setFullName(r.employee.full_name);
     setPhone(r.employee.phone ?? "");
     setEmail(r.employee.email ?? "");
+    setNationalAddress(r.employee.national_address ?? "");
     if (r.employee.role_id) setRoleId(r.employee.role_id);
     setErrors({});
   };
@@ -219,6 +245,7 @@ export default function SignFlow() {
         setFullName("");
         setPhone("");
         setEmail("");
+        setNationalAddress("");
         setRoleId("");
       }
       setLookup(null);
@@ -240,7 +267,11 @@ export default function SignFlow() {
     if (pErr) e.phone = pErr;
     const mErr = validateEmail(normalizeEmail(email));
     if (mErr) e.email = mErr;
+    const aErr = validateNationalAddress(normalizeNationalAddress(nationalAddress));
+    if (aErr) e.nationalAddress = aErr;
     if (!roleId) e.roleId = "يرجى اختيار الوظيفة";
+    else if (!roleLocked && !availableRoles.some((r) => r.id === roleId))
+      e.roleId = iqama ? 'حاملو رقم الإقامة يمكنهم اختيار وظيفة "متطوع غير سعودي" فقط' : "هذه الوظيفة غير متاحة لرقم الهوية المدخل";
     setErrors(e);
     return Object.keys(e).length === 0;
   };
@@ -275,10 +306,11 @@ export default function SignFlow() {
       nationalId,
       phone: displayPhone(normalizePhone(phone, cc), cc),
       email: normalizeEmail(email),
+      nationalAddress: normalizeNationalAddress(nationalAddress),
       role: roleName,
       date: formatGregorian(signDate),
     }),
-    [fullName, nationalId, phone, email, cc, roleName, signDate],
+    [fullName, nationalId, phone, email, nationalAddress, cc, roleName, signDate],
   );
 
   const vars = useMemo(
@@ -288,13 +320,14 @@ export default function SignFlow() {
         nationalId,
         phone: normalizePhone(phone, cc),
         email: normalizeEmail(email),
+        nationalAddress: normalizeNationalAddress(nationalAddress),
         role: roleName,
         year: config?.contract_year ?? new Date().getFullYear(),
         orgName: config?.org_name ?? "",
         countryCode: cc,
         date: signDate,
       }),
-    [fullName, nationalId, phone, email, cc, roleName, config, signDate],
+    [fullName, nationalId, phone, email, nationalAddress, cc, roleName, config, signDate],
   );
 
   const fetchCopy = async (thenEdit = false) => {
@@ -355,6 +388,7 @@ export default function SignFlow() {
         national_id: nationalId,
         phone,
         email,
+        national_address: normalizeNationalAddress(nationalAddress),
         role_id: roleId,
         token,
         template_version: template.version,
@@ -374,11 +408,18 @@ export default function SignFlow() {
       }
 
       setSubmitting("جارٍ اعتماد العقد وإرسال نسخة عبر واتساب…");
-      const done = await api<{ ok: boolean; file_name: string; whatsapp: { status: string; manual_url?: string } }>(
+      const done = await api<{
+        ok: boolean;
+        file_name: string;
+        pending_approval?: boolean;
+        whatsapp: { status: string; manual_url?: string };
+      }>(
         "/api/sign/complete",
         { contract_id: prep.contract_id, secret: prep.secret },
       );
-      setDone({ fileName: prep.file_name, pdf, image, whatsapp: done.whatsapp ?? { status: "manual" } });
+      setDone({ fileName: prep.file_name, pdf, image, whatsapp: done.whatsapp ?? { status: "manual" },
+        pendingApproval: Boolean(done.pending_approval),
+      });
       setStep("done");
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (e) {
@@ -450,7 +491,23 @@ export default function SignFlow() {
               </div>
             </Field>
 
-            {alreadySigned && lookup?.employee && (
+            {approvalPending && lookup?.employee && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-900">
+                <div className="flex items-start gap-3">
+                  <Clock className="mt-0.5 size-6 shrink-0 text-amber-600" />
+                  <div className="text-sm">
+                    <p className="text-base font-bold">عقدك موقّع وبانتظار اعتماد الموارد البشرية</p>
+                    <p className="mt-1 leading-6">
+                      {lookup.employee.full_name}، تم استلام عقدك الموقّع
+                      {lookup.signed_at ? ` بتاريخ ${formatGregorian(new Date(lookup.signed_at))}` : ""}، وستصلك نسخة
+                      العقد عبر واتساب فور اعتماده. يمكنك أيضاً الدخول هنا بعد الاعتماد لتحميل نسختك.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {alreadySigned && !approvalPending && lookup?.employee && (
               <div className="rounded-xl border border-brand-200 bg-brand-50 p-4 text-brand-800">
                 <div className="flex items-start gap-3">
                   <CheckCircle2 className="mt-0.5 size-6 shrink-0 text-brand-600" />
@@ -529,6 +586,19 @@ export default function SignFlow() {
                       {copyError && <p className="mt-2 text-xs font-medium text-red-600">{copyError}</p>}
                     </>
                   )}
+                </div>
+              </div>
+            )}
+
+            {lookup && !lookup.found && idComplete && config.allow_unregistered && (
+              <div className="flex items-start gap-3 rounded-xl border border-sky-200 bg-sky-50 p-4 text-sky-900">
+                <AlertCircle className="mt-0.5 size-5 shrink-0 text-sky-600" />
+                <div className="text-sm leading-6">
+                  <p className="font-semibold">رقم الهوية غير مسجل لدى الموارد البشرية.</p>
+                  <p className="mt-1 text-sky-800/90">
+                    يمكنك إكمال البيانات وتوقيع العقد، وسيُرفع كطلب تراجعه الإدارة. بعد الاعتماد تصلك نسخة العقد عبر
+                    واتساب، ويمكنك الدخول برقم هويتك لتحميلها.
+                  </p>
                 </div>
               </div>
             )}
@@ -626,10 +696,37 @@ export default function SignFlow() {
                 </Field>
 
                 <Field
+                  label="العنوان الوطني المختصر"
+                  required
+                  error={errors.nationalAddress}
+                  hint="4 أحرف إنجليزية ثم 4 أرقام، مثال: RRRD2929 (تجده في تطبيق سُبل أو منصة العنوان الوطني)"
+                >
+                  <input
+                    className={cn("input uppercase tracking-widest", addressLocked && "bg-gray-50")}
+                    autoComplete="off"
+                    dir="ltr"
+                    maxLength={9}
+                    placeholder="RRRD2929"
+                    value={nationalAddress}
+                    readOnly={addressLocked}
+                    onChange={(e) => {
+                      setNationalAddress(normalizeNationalAddress(e.target.value).slice(0, 8));
+                      setErrors((x) => ({ ...x, nationalAddress: "" }));
+                    }}
+                  />
+                </Field>
+
+                <Field
                   label="الوظيفة"
                   required
                   error={errors.roleId}
-                  hint={roleLocked && editing ? "لتغيير الوظيفة يرجى التواصل مع الموارد البشرية" : undefined}
+                  hint={
+                    roleLocked && editing
+                      ? "لتغيير الوظيفة يرجى التواصل مع الموارد البشرية"
+                      : !roleLocked && iqama
+                        ? 'رقم الإقامة: المتاح وظيفة "متطوع غير سعودي" فقط'
+                        : undefined
+                  }
                 >
                   <select
                     className="input"
@@ -641,7 +738,7 @@ export default function SignFlow() {
                     }}
                   >
                     <option value="">اختر الوظيفة…</option>
-                    {config.roles.map((r) => (
+                    {(roleLocked ? config.roles : availableRoles).map((r) => (
                       <option key={r.id} value={r.id}>
                         {r.name}
                       </option>
@@ -727,15 +824,30 @@ export default function SignFlow() {
           <div className="mx-auto flex size-16 items-center justify-center rounded-full bg-brand-50">
             <CheckCircle2 className="size-10 text-brand-600" />
           </div>
-          <h2 className="mt-4 text-xl font-bold text-gray-900">تم توقيع العقد بنجاح</h2>
+          <h2 className="mt-4 text-xl font-bold text-gray-900">
+            {done.pendingApproval ? "تم توقيع العقد ورفعه للاعتماد" : "تم توقيع العقد بنجاح"}
+          </h2>
           <p className="mt-1 text-sm text-gray-500">
-            شكراً لك {employeeInfo.name.split(" ")[0]}، تم حفظ عقدك في أرشيف الموارد البشرية.
+            شكراً لك {employeeInfo.name.split(" ")[0]}،{" "}
+            {done.pendingApproval
+              ? "رقم هويتك غير مسجل لدينا، لذا رُفع عقدك كطلب إلى الموارد البشرية."
+              : "تم حفظ عقدك في أرشيف الموارد البشرية."}
           </p>
           <p className="mt-3 inline-block rounded-lg bg-gray-50 px-3 py-1.5 text-xs text-gray-600">
             <bdi>{done.fileName}</bdi>
             <bdi dir="ltr">.pdf</bdi>
           </p>
 
+          {done.pendingApproval ? (
+            <div className="mt-6 flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-right text-sm leading-6 text-amber-900">
+              <Clock className="mt-0.5 size-5 shrink-0 text-amber-600" />
+              <p>
+                بعد اعتماد الموارد البشرية ستصلك نسخة العقد على واتساب برقم {employeeInfo.phone}، ويمكنك أيضاً العودة
+                إلى هذه الصفحة وإدخال رقم هويتك لتحميل العقد.
+              </p>
+            </div>
+          ) : (
+          <>
           <div className="mt-6 grid gap-3 sm:grid-cols-2">
             <button type="button" className="btn-primary py-3" onClick={() => downloadBlob(done.pdf, `${done.fileName}.pdf`)}>
               <Download className="size-5" /> تحميل العقد (PDF)
@@ -764,6 +876,8 @@ export default function SignFlow() {
               </>
             )}
           </div>
+          </>
+          )}
         </section>
       )}
     </Shell>

@@ -29,12 +29,14 @@ export async function POST(req: Request) {
 
     const { data: c } = await sb
       .from("contracts")
-      .select("pdf_path,image_path,file_name")
+      .select("pdf_path,image_path,file_name,approval_status")
       .eq("employee_id", emp.id)
       .eq("contract_year", settings.contract_year)
       .eq("status", "signed")
       .maybeSingle();
     if (!c?.pdf_path) return errorJson("لا يوجد عقد موقّع لهذا العام", 404);
+    if (c.approval_status === "pending")
+      return errorJson("عقدك بانتظار اعتماد الموارد البشرية، وستصلك رسالة عند الاعتماد لاستلامه", 403, { approval_pending: true });
 
     const storage = sb.storage.from(BUCKET_SIGNED);
     const { data: pdf } = await storage.createSignedUrl(c.pdf_path, 600, { download: `${c.file_name}.pdf` });

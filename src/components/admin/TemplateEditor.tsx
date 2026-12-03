@@ -41,6 +41,7 @@ const SAMPLE = {
   nationalId: "1012345672",
   phone: "966501234567",
   email: "ahmad@example.com",
+  nationalAddress: "RRRD2929",
 };
 
 export default function TemplateEditor() {
@@ -318,7 +319,7 @@ export default function TemplateEditor() {
     [role, settings],
   );
   const employee = useMemo(
-    () => ({ name: SAMPLE.name, nationalId: SAMPLE.nationalId, phone: "0501234567", email: SAMPLE.email, role: role?.name ?? "", date: vars["التاريخ"] }),
+    () => ({ name: SAMPLE.name, nationalId: SAMPLE.nationalId, phone: "0501234567", email: SAMPLE.email, nationalAddress: SAMPLE.nationalAddress, role: role?.name ?? "", date: vars["التاريخ"] }),
     [role, vars],
   );
 

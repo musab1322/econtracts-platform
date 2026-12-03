@@ -216,3 +216,20 @@ export function approveEditRequest(
     return { ...(r.whatsapp ?? { ok: true, channel: "manual" }), regenerated: false };
   }) as Promise<{ regenerated: boolean } & Partial<WaResult>>;
 }
+
+// ---------------------------------------------------------------------------
+// عقود أرقام الهوية غير المسجلة (بانتظار اعتماد الإدارة)
+// ---------------------------------------------------------------------------
+/** اعتماد العقد وإرساله للموظف عبر واتساب */
+export function approvePendingContract(settings: AppSettings, contractId: string) {
+  return withManualWindow(settings, (manual) =>
+    callEdit<WaResult>({ action: "approve_contract", contract_id: contractId, force_manual: manual }),
+  );
+}
+
+/** رفض العقد: يُحذف العقد وملفاته وتصل للموظف رسالة */
+export function rejectPendingContract(settings: AppSettings, contractId: string, reason: string) {
+  return withManualWindow(settings, (manual) =>
+    callEdit<WaResult>({ action: "reject_contract", contract_id: contractId, reason, force_manual: manual }),
+  );
+}
